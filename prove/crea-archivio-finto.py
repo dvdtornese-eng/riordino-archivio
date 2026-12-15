@@ -10,7 +10,9 @@ Dentro CARTELLA (che non deve esistere o deve essere vuota) nascono tre sottocar
                         la parte 3 manca apposta, la parte 5 è troncata apposta
     takeout-estratto/   lo stesso Takeout come se l'utente avesse già estratto le parti sane (1, 2 e 4),
                         tranne due nomi che un disco del Mac non accetterebbe insieme (solo negli zip)
-    icloud/             una finta copia di iCloud Foto da privacy.apple.com (2 parti)
+    icloud/             una finta copia di iCloud Foto da privacy.apple.com (3 parti)
+    icloud-estratto/    la stessa copia con gli zip già aperti (cartelle «iCloud Photos Part N of 3»)
+    icloudpd/           una finta cartella scaricata con icloudpd (AAAA/MM/GG, .xmp, .icloudpd-pruned)
 
 Contenuti finti e piccoli: nessun dato reale, nessuna foto vera (i «file di foto» hanno solo
 i primi byte giusti, il resto è riempitivo). Le stranezze riprodotte sono quelle del § 15.1
@@ -18,8 +20,15 @@ della spec che servono ai passi 1 e 2: per il Pianificatore anche foto senza JSO
 nome, RAW + JPEG dello stesso scatto, una foto condivisa dal partner a cavallo di capodanno, la
 cartella bloccata, nomi uguali a parte le maiuscole, caratteri vietati su exFAT, copie identiche
 in Drive e fra Google Foto e Drive, date di modifica dei file di Drive. I numeri che ne escono sono
-controllati dalle prove Swift (Tests/MotoreRiordinoTests/ArchivioFintoTests.swift e
-PianificatoreTests.swift): se cambi questo file, aggiorna le prove.
+controllati dalle prove Swift (Tests/MotoreRiordinoTests/ArchivioFintoTests.swift,
+PianificatoreTests.swift e ICloudTests.swift) e da prove/prova-icloud.py: se cambi questo file,
+aggiorna le prove.
+
+Per iCloud (passo 8): elenchi «Photo Details.csv» con le colonne in un altro ordine e date scritte in
+più modi (anche una che non si capisce), nomi con virgole e accenti (anche in forma NFD nel CSV),
+elenchi degli album e dei ricordi, versioni modificate IMG_E con le .AAE, Live Photo (anche a cavallo
+di capodanno), foto identiche in parti diverse, foto nascoste ed eliminate, nomi uguali con date
+lontane, una voce d'album ambigua e una mancante, una riga del CSV storta.
 
 Solo libreria standard di Python 3. Il risultato è sempre lo stesso a ogni esecuzione
 (stesse date, anche quelle di modifica dei file estratti, stessi byte non compressi).
@@ -571,10 +580,22 @@ INTESTAZIONE_DETTAGLI = ("imgName", "fileChecksum", "favorite", "hidden", "delet
 
 
 def dettagli(righe):
+    """«Photo Details.csv» con le colonne nell'ordine visto; la data è (anno, mese, giorno) o già scritta."""
     s = riga_csv(*INTESTAZIONE_DETTAGLI)
     for nome, pref, nasc, elim, data in righe:
-        s += riga_csv(nome, "SommaFintaNonVerificabile" + nome.replace(".", ""), pref, nasc, elim,
-                      data_apple(*data), 2, data_apple(*data))
+        d = data if isinstance(data, str) else data_apple(*data)
+        s += riga_csv(nome, "SommaFintaNonVerificabile" + nome.replace(".", ""), pref, nasc, elim, d, 2, d)
+    return testo(s)
+
+
+def dettagli_liberi(colonne, righe):
+    """«Photo Details.csv» con le colonne nell'ordine dato e le date già scritte (in modi diversi)."""
+    s = riga_csv(*colonne)
+    for nome, pref, nasc, elim, data in righe:
+        valori = {"imgName": nome, "fileChecksum": "SommaFinta" + nome.replace(".", ""), "favorite": pref,
+                  "hidden": nasc, "deleted": elim, "originalCreationDate": data, "viewCount": 3,
+                  "importDate": data}
+        s += riga_csv(*(valori[c] for c in colonne))
     return testo(s)
 
 
@@ -597,6 +618,8 @@ def contenuto_icloud():
         ("Photos/IMG_0102.AAE", AAE),                         # istruzioni della modifica
         ("Photos/IMG_0103.PNG", png("i-0103")),
         ("Photos/IMG_0105.MOV", mov("i-0105-parte1")),
+        ("Photos/Café, al mare.JPG", jpeg("i-cafe")),         # virgola e accento nel nome
+        ("Photos/IMG_0110.JPG", jpeg("i-0104")),              # identica a IMG_0104.JPG della parte 2
         ("Photos/Photo Details.csv", dettagli([
             ("IMG_0101.HEIC", "no", "no", "no", (2021, 6, 4)),
             ("IMG_0101.MOV", "no", "no", "no", (2021, 6, 4)),
@@ -604,6 +627,10 @@ def contenuto_icloud():
             ("IMG_E0102.JPG", "no", "no", "no", (2022, 1, 2)),
             ("IMG_0103.PNG", "no", "yes", "no", (2022, 2, 3)),
             ("IMG_0105.MOV", "no", "no", "no", (2020, 7, 7)),
+            # nel CSV il nome è in forma NFD (come lo scrivono i Mac); la sera tardi in UTC è già il giorno
+            # dopo a Roma: 31 luglio 23:30 UTC = 1° agosto 01:30
+            (unicodedata.normalize("NFD", "Café, al mare.JPG"), "no", "no", "no", "Wednesday July 31,2019 11:30 PM GMT"),
+            ("IMG_0110.JPG", "no", "no", "no", (2023, 3, 3)),
         ])),
         ("Albums/Vacanze.csv", testo("imgName\nIMG_0101.HEIC\nIMG_0102.JPG\n")),
     ]
@@ -612,16 +639,61 @@ def contenuto_icloud():
         ("Photos/IMG_0105.MOV", mov("i-0105-parte2")),  # stesso nome della parte 1, video diverso
         ("Photos/IMG_0106.HEIC", heic("i-0106")),
         ("Photos/IMG_0107.JPG", jpeg("i-0107")),         # senza riga nel CSV
-        ("Photos/Photo Details.csv", dettagli([
-            ("IMG_0104.JPG", "yes", "no", "no", (2023, 3, 3)),
-            ("IMG_0105.MOV", "no", "no", "no", (2025, 5, 5)),
-            ("IMG_0106.HEIC", "no", "no", "yes", (2024, 4, 4)),
-            ("IMG_0108.JPG", "no", "no", "no", (2024, 4, 5)),  # riga senza file
-        ])),
+        ("Photos/IMG_0109.JPG", jpeg("i-0109")),         # data che non si capisce
+        ("Photos/IMG_20180505_101010.JPG", jpeg("i-20180505")),  # senza riga, data nel nome
+        # le colonne in un altro ordine e le date scritte in modi diversi [DA VERIFICARE]: il programma legge
+        # le colonne per nome e scarta le date che non capisce
+        ("Photos/Photo Details.csv", dettagli_liberi(
+            ("originalCreationDate", "imgName", "importDate", "favorite", "viewCount", "hidden", "fileChecksum", "deleted"),
+            [
+                ("IMG_0104.JPG", "yes", "no", "no", "2023-03-03T12:11:00Z"),
+                ("IMG_0105.MOV", "no", "no", "no", "May 5, 2025 12:11 PM UTC"),
+                ("IMG_0106.HEIC", "no", "no", "yes", "Thursday April 4,2024 12:11 PM GMT"),
+                ("IMG_0108.JPG", "no", "no", "no", "Friday April 5,2024 12:11 PM GMT"),  # riga senza file
+                ("IMG_0109.JPG", "no", "no", "no", "il giorno di Pasqua"),
+            ])),
         ("Albums/Preferite.csv", testo("Images\nIMG_0104.JPG\n")),
         ("Memories/Estate 2022.csv", testo("imageName\nIMG_0101.HEIC\n")),
     ]
-    return [p1, p2]
+    p3 = [
+        ("Photos/IMG_0111.HEIC", heic("i-0111")),        # Live Photo a cavallo di capodanno (a Roma)
+        ("Photos/IMG_0111.MOV", mov("i-0111-video")),
+        ("Photos/IMG_0111.AAE", AAE),
+        ("Photos/IMG_0112.JPG", jpeg("i-0112")),         # nascosta: anche il suo video va con lei
+        ("Photos/IMG_0112.MOV", mov("i-0112-video")),
+        ("Photos/IMG_0113.JPG", jpeg("i-0113")),         # stesso nome, date lontane: non è lo stesso scatto
+        ("Photos/IMG_0113.MOV", mov("i-0113-video")),
+        ("Recently Deleted/IMG_0120.JPG", jpeg("i-0120")),  # [DA VERIFICARE] la cartella (una sola fonte)
+        ("Photos/Photo Details.csv", testo(
+            riga_csv(*INTESTAZIONE_DETTAGLI)
+            + riga_csv("IMG_0111.HEIC", "x1", "no", "no", "no", "Saturday December 31,2022 11:00 PM GMT", 1,
+                       "Saturday December 31,2022 11:00 PM GMT")
+            + riga_csv("IMG_0111.MOV", "x2", "no", "no", "no", "Saturday December 31,2022 10:59 PM GMT", 1,
+                       "Saturday December 31,2022 10:59 PM GMT")
+            + riga_csv("IMG_0112.JPG", "x3", "no", "yes", "no", data_apple(2022, 8, 8), 1, data_apple(2022, 8, 8))
+            + riga_csv("IMG_0112.MOV", "x4", "no", "no", "no", data_apple(2022, 8, 8), 1, data_apple(2022, 8, 8))
+            + riga_csv("IMG_0113.JPG", "x5", "no", "no", "no", data_apple(2016, 1, 1), 1, data_apple(2016, 1, 1))
+            + riga_csv("IMG_0113.MOV", "x6", "no", "no", "no", data_apple(2022, 9, 9), 1, data_apple(2022, 9, 9))
+            + "IMG_0199.JPG,riga storta\n")),
+        ("Albums/Città d'arte.csv", testo("imgName\nIMG_0105.MOV\nIMG_0111.HEIC\nIMG_0104.JPG\nIMG_0199.JPG\nIMG_0112.JPG\n")),
+    ]
+    return [p1, p2, p3]
+
+
+def contenuto_icloudpd():
+    """Una cartella scaricata con icloudpd: AAAA/MM/GG, il video delle Live Photo con «_HEVC», il .xmp accanto,
+    i file non più su iCloud in .icloudpd-pruned (ricerca § A4). [DA VERIFICARE] su una cartella vera."""
+    return [
+        ("2021/06/04/IMG_2001.HEIC", heic("p-2001")),
+        ("2021/06/04/IMG_2001_HEVC.MOV", mov("p-2001-video")),
+        ("2021/06/04/IMG_2001.HEIC.xmp", testo('<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+                                                '<x:xmpmeta xmlns:x="adobe:ns:meta/"></x:xmpmeta>\n')),
+        ("2022/01/02/IMG_2002.JPG", jpeg("p-2002")),
+        ("2022/01/02/IMG_2002.MOV", mov("p-2002-video")),
+        ("2023/12/31/IMG_2003.JPG", jpeg("p-2003")),
+        ("2020/02/29/IMG_2005.JPG", jpeg("p-2003")),   # identica a IMG_2003.JPG
+        (".icloudpd-pruned/IMG_2004.JPG", jpeg("p-2004")),
+    ]
 
 
 # ---------------------------------------------------------------- scrittura
@@ -695,8 +767,19 @@ def principale(argv):
         scrivi_zip(os.path.join(cartella_icloud, nome),
                    [(n, d, not n.endswith((".JPG", ".HEIC", ".MOV", ".PNG")), False) for n, d in contenuto])
 
+    # --- la stessa copia di iCloud con gli zip già aperti (una cartella per parte)
+    cartella_icloud_estratto = os.path.join(uscita, "icloud-estratto")
+    for i, contenuto in enumerate(parti, start=1):
+        for n, d in contenuto:
+            scrivi_file(cartella_icloud_estratto, f"iCloud Photos Part {i} of {len(parti)}/{n}", d)
+
+    # --- una cartella scaricata con icloudpd
+    cartella_icloudpd = os.path.join(uscita, "icloudpd")
+    for n, d in contenuto_icloudpd():
+        scrivi_file(cartella_icloudpd, n, d)
+
     print(f"Archivio finto creato in {uscita}")
-    for sotto in ("takeout", "takeout-estratto", "icloud"):
+    for sotto in ("takeout", "takeout-estratto", "icloud", "icloud-estratto", "icloudpd"):
         n = sum(len(f) for _, _, f in os.walk(os.path.join(uscita, sotto)))
         print(f"  {sotto}/: {n} file")
     return 0

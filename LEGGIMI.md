@@ -1,4 +1,4 @@
-# Riordino Backup — passi 1, 2, 3, 5, 6 e 7: l'analisi, l'anteprima, la copia nuova, l'annullamento, il riordino sul posto e la posta
+# Riordino Backup — passi 1, 2, 3, 5, 6, 7 e 8: l'analisi, l'anteprima, la copia nuova, l'annullamento, il riordino sul posto, la posta e iCloud Foto
 
 Riordino Backup aiuterà a mettere in ordine un backup di **Google Takeout** o una copia di **iCloud Foto**.
 La spec è `analisi-sito/riordino-backup/SPEC-riordino-backup.md` (cartella del progetto). Qui ci sono il **passo 1**
@@ -8,13 +8,15 @@ nuova, con registro, ripresa e verifica) e il **passo 5** (annulla una copia nuo
 quello che ci ha scritto il programma, controllando ogni file) e il **passo 6** (il riordino «sul posto»: dentro il
 backup, sullo stesso disco, spostando i file e svuotando gli zip, solo con la parola di consenso; e il suo
 annullamento) e il **passo 7** (la posta: dalla casella di Gmail, che resta intatta, un indice dei messaggi da
-aprire con Excel o Numbers e gli allegati estratti). Analisi e anteprima sono **solo lettura**. Anche la copia nuova e il suo annullamento, per il backup,
+aprire con Excel o Numbers e gli allegati estratti) e il **passo 8** (iCloud Foto: le copie scaricate da
+privacy.apple.com, le cartelle di icloudpd e le esportazioni dall'app Foto passano dalle stesse fasi di Google
+Takeout: piano, copia nuova o sul posto, verifica, annullamento). Analisi e anteprima sono **solo lettura**. Anche la copia nuova e il suo annullamento, per il backup,
 sono solo lettura: nessun file del backup viene mai scritto, spostato, rinominato o cancellato; si scrive e si toglie
 **solo dentro la destinazione**. Solo il riordino sul posto cambia il backup, e solo dopo la parola `RIORDINA`.
 
 I numeri dei passi in questo file: 1 analisi, 2 piano e anteprima, 3 copia nuova, 5 annullamento, 6 sul posto,
-7 posta. Nell'ordine di lavoro della spec (§ 18) la copia nuova è il punto (4), l'annullamento il (5), il sul posto
-il (6) e la posta il (7);
+7 posta, 8 iCloud Foto. Nell'ordine di lavoro della spec (§ 18) la copia nuova è il punto (4), l'annullamento il (5),
+il sul posto il (6), la posta il (7) e iCloud Foto (procedura A) l'(8);
 fra parentesi, più sotto, i numeri della spec.
 
 ## Passo 1: cosa fa l'analisi
@@ -45,8 +47,9 @@ Altre opzioni: `--schema anno|anno-mese|anno-mese-giorno` (predefinito `anno-mes
 `--fuso Europe/Rome` (predefinito: il fuso del computer), `--nomi-compatibili` (vedi sotto).
 
 Il piano è il modulo `Pianificatore` (`Sources/MotoreRiordino/Pianificatore/`): parte dall'Inventario, dal
-Riconoscitore e dall'Abbinatore, non tocca nessun file e si può scrivere in JSON. In questo passo pianifica
-**solo Google Takeout**; per iCloud Foto dice che il riordino arriverà al passo 8 (codice 4).
+Riconoscitore e dall'Abbinatore, non tocca nessun file e si può scrivere in JSON. Al passo 2 pianificava solo
+Google Takeout; dal passo 8 pianifica anche le copie di iCloud Foto (vedi «Passo 8»). La libreria di Foto del Mac
+(`.photoslibrary`) non ha un piano: il comando lo dice, consiglia di esportarla ed esce con 3.
 
 ### Il destino di ogni file (spec § 11.1)
 
@@ -559,6 +562,92 @@ Nella CI: `prove/controlla-posta.py` confronta indice e allegati con il modulo `
 `prove/crea-mbox-grande.py` con `prove/prova-mbox-grande.py` copiano una casella finta di 400 MB con la build
 ottimizzata, misurando la memoria (sotto 150 MB), su Linux e sul Mac.
 
+## Passo 8: iCloud Foto (procedura A)
+
+Dal passo 8 le copie di **iCloud Foto** si riordinano come Google Takeout, con gli stessi comandi (`anteprima`,
+`copia`, `sulposto`, `annulla`) e **dalle stesse fasi**: il piano → la copia nuova o il riordino sul posto → la
+verifica → l'annullamento. Non c'è una strada a parte: cambia solo la preparazione delle proposte (dove va ogni
+file), in `Sources/MotoreRiordino/Pianificatore/PianificatoreICloud.swift` (con le regole in `RegoleICloud.swift`);
+poi doppioni per contenuto, nomi doppi, viste, voci e conti sono quelli di `Pianificatore.swift`, e Recinto,
+Registro, Esecutore, SulPosto, Verificatore e Annullatore sono gli stessi. Il codice di uscita 4 («iCloud non ancora
+riordinabile») non si usa più.
+
+**Quali copie.** Le forme che il Riconoscitore distingue (spec § 6.2): la copia scaricata da **privacy.apple.com**
+(zip `iCloud Photos Part N of M.zip`, oppure le stesse parti già estratte in cartelle `iCloud Photos Part N of M`),
+le cartelle **anno/mese/giorno di icloudpd** e l'**esportazione dall'app Foto** (foto con le `.AAE` o i `.xmp`
+accanto). Lo stesso backup dà lo stesso piano dagli zip e dalle cartelle estratte (provato file per file). La
+**libreria di Foto del Mac** non si apre (spec § 16): codice 3, con il consiglio di esportarla. Google e Apple nella
+stessa cartella restano «misto» (codice 2): **la procedura A non si mescola mai con Takeout**. [PROPOSTA] Il risultato
+di iCloud ha la sua radice, la destinazione scelta per quel backup (o `<backup>/Riordinato` sul posto), con la
+stessa struttura `Foto/…` di Takeout: due backup diversi si riordinano in due cartelle diverse.
+
+**La data** di ogni foto e video, nell'ordine (spec § 8.1):
+1. la sua riga di `Photos/Photo Details.csv`, colonna `originalCreationDate`, che negli export visti è in UTC
+   («Saturday June 4,2022 12:11 PM GMT») e si porta al fuso del piano. [DA VERIFICARE] formato e fuso su un export
+   del 2026: per prudenza si leggono anche le varianti vicine (senza giorno della settimana, con «at», 0-23 ore, con
+   i secondi, «UTC», «Z», «+0200», mesi in italiano, ISO `2022-06-04T12:11:00Z`); una data che non torna con nessuna
+   regola **non si indovina**: si scarta (avviso `date-csv-illeggibili`) e la foto prende la data dalle fonti dopo.
+   Una data senza fuso vale per il giorno scritto. La riga vale **solo per i file della stessa cartella della stessa
+   parte** (ogni parte ha il suo elenco; i nomi `IMG_1234` si ripetono fra le parti). Se lo stesso nome ha più righe
+   con giorni diversi, la data del CSV non si usa (`date-csv-diverse`);
+2. le cartelle `AAAA/MM/GG` di icloudpd in cui sta;
+3. la data scritta nel nome del file (`IMG_20190714_…`);
+4. altrimenti `Foto/Senza data/`. La data dentro il file (EXIF) non si legge ancora, come per Takeout.
+
+**Lo stesso scatto** si muove insieme (spec § 8.1): la foto, il video della **Live Photo** (`IMG_1234.HEIC` +
+`IMG_1234.MOV`, per icloudpd `IMG_1234_HEVC.MOV`), la **versione modificata** (`IMG_E1234.JPG`), le istruzioni
+**`.AAE`** (`IMG_1234.AAE`, `IMG_O1234.AAE`) e il **`.xmp`** di icloudpd (`IMG_1234.HEIC.xmp`), riconosciuti dal nome
+solo nella stessa cartella della stessa parte. Decide la data il file «capo» (l'originale, la foto prima del video);
+gli altri la seguono se la loro data è a non più di **un giorno** [PROPOSTA] (così una Live Photo scattata a cavallo
+della mezzanotte resta in una cartella sola). Più lontane: non è lo stesso scatto (il contatore `IMG_9999` riparte),
+ognuno con la sua data (info `stesso-nome-date-lontane`). `.AAE` e `.xmp` sono metadati (D6): vanno in
+`Foto/.metadati/` con lo stesso percorso della foto (`Foto/2023/2023-01/IMG_0111.HEIC` →
+`Foto/.metadati/2023/2023-01/IMG_0111.AAE`); le foto restano intatte.
+
+**Separate, mai mescolate** [PROPOSTA i nomi]: `Foto/Eliminati di recente/` (colonna `deleted` = sì o cartella
+`Recently Deleted`), `Foto/Nascosti/` (colonna `hidden` = sì) e `Foto/Non più su iCloud/` (la cartella
+`.icloudpd-pruned` di icloudpd), ognuna divisa per data come l'albero. Se più di una vale, vince nell'ordine
+eliminate, nascoste, non più su iCloud. Per le separate niente viste negli album né fra le preferite.
+
+**Album = viste, non copie** (D4): ogni `Albums/<album>.csv` diventa `Foto/Album/<album>/<nome>`, collegamenti ai
+file veri (con lo stesso scatto: il video della Live Photo e la versione modificata compresi). Un nome dell'album
+vale per l'unico file con quel nome nella stessa parte; se nella parte non c'è, per l'unico con quel nome in tutto il
+backup; se i file con quel nome sono più d'uno, niente vista (avviso `album-nome-ambiguo`: meglio nessuna vista che
+quella sbagliata; il file resta nella sua data); un nome che non c'è è un'informazione (`album-file-mancante`). Le preferite (colonna `favorite`) sono la vista
+`Foto/Album/Preferiti/` [PROPOSTA]. I ricordi (`Memories/*.csv`) non diventano viste [PROPOSTA]: restano fra i
+metadati.
+
+**Gli elenchi di Apple** (`Photo Details.csv`, gli album, i ricordi) si conservano in
+`Foto/.metadati/<parte>/<percorso nella parte>`, per esempio
+`Foto/.metadati/iCloud Photos Part 1 of 3/Photos/Photo Details.csv` [PROPOSTA] (D6: uno per parte, non si
+mescolano). Le righe con un numero di colonne sbagliato si saltano e si dicono (avviso `righe-csv-storte`, con la
+riga). Gli altri file che non sono né foto né elenchi vanno in `Da controllare/<percorso>`, come in Takeout.
+
+**Doppioni** (D4): per contenuto (dimensione → CRC-32 → SHA-256), anche fra parti diverse: si tiene una copia, la
+prima nell'ordine fisso delle parti (lo stesso dagli zip e dalle cartelle estratte); le viste degli album del
+doppione portano al file tenuto.
+
+**Sul posto e annullamento.** Gli zip `iCloud Photos Part N of M.zip` si svuotano, si verificano e si tolgono
+**solo** con la parola `RIORDINA` e con gli stessi tre controlli di Takeout (elenco riletto uguale al piano, ogni voce
+con un destino verificato, ogni file riletto con la sua impronta). Uno zip con un altro nome resta (il contenuto si
+estrae) [PROPOSTA, come per Takeout]. Le avvertenze dicono «privacy.apple.com» e la cartella del ripristino.
+L'annullamento rimette i file degli zip tolti in `iCloud ripristinato/<parte>/<percorso nella parte>` [PROPOSTA il
+nome], come cartelle: gli zip non tornano zip. Dopo l'annullamento il backup si riconosce ancora (cartelle estratte)
+e si può riordinare di nuovo.
+
+**I problemi del piano** (oltre a quelli dell'analisi): `eliminati-di-recente`, `nascosti`, `non-piu-su-icloud`,
+`preferite`, `scatto-insieme`, `stesso-nome-date-lontane`, `album-file-mancante` (informazioni); `date-csv-illeggibili`,
+`date-csv-diverse`, `righe-csv-storte`, `csv-non-letto`, `album-nome-ambiguo` (avvisi).
+
+Sull'archivio finto (`icloud`: 3 zip, 30 file): 29 file scritti, 1 doppione (IMG_0104 della parte 2 = IMG_0110
+della parte 1), 9 viste negli album; `icloudpd`: 8 file, 7 scritti, 1 doppione. Le prove: `ICloudTests.swift` (le
+date di Apple e quelle che si scartano, il nome dello stesso scatto, il destino di **ogni** file e da dove viene la
+data, i conti, gli album come viste, lo stesso scatto insieme anche a mezzanotte, le separate, il fuso orario, zip
+ed estratto uguali, icloudpd, l'esportazione dall'app Foto, la copia verificata e annullata, il sul posto senza e con
+consenso e il suo annullamento, uno zip senza il nome di una parte che resta) e, nella CI su Linux e sul Mac,
+`prove/prova-icloud.py`, che controlla dal comando con Python (`zipfile`, `hashlib`) ogni file scritto, la copia
+interrotta e ripresa, il sul posto, l'annullamento e l'archivio finto identico.
+
 ## Codici di uscita
 
 | Codice | `analizza` | `anteprima` | `copia` | `annulla` |
@@ -566,8 +655,7 @@ ottimizzata, misurando la memoria (sotto 150 MB), su Linux e sul Mac.
 | 0 | backup riconosciuto (Google o iCloud) | piano pronto | copia finita e verificata (anche rilanciata su una copia già finita: non riscrive nulla) | con `--si`: tolto tutto quello che ha scritto il programma (anche rilanciato: niente da fare); senza: tutto si potrebbe togliere |
 | 1 | errore: cartella che non esiste, uso sbagliato | errore, oppure destinazione che non si può usare (è un file, è dentro il backup o lo contiene, è in sola lettura) o conti che non tornano; il piano viene stampato lo stesso | come `anteprima`, più: manca `--destinazione`, destinazione non vuota o con la copia di un altro piano o con una copia annullata, un'altra copia ci sta lavorando, conti del risultato che non tornano | uso sbagliato, la cartella non esiste o non contiene una copia del programma, il registro non si legge, una copia ci sta lavorando, errore durante il lavoro (si riprende rilanciando); nulla toccato prima di cominciare |
 | 2 | cartella mista Google + Apple (rifiutata) | come `analizza` | come `analizza` (non si scrive niente) | — |
-| 3 | tipo sconosciuto o cartella vuota | come `analizza` | come `analizza` | — |
-| 4 | — | copia di iCloud Foto: riconosciuta, ma il riordino arriva al passo 8 | come `anteprima` (non si scrive niente) | — |
+| 3 | tipo sconosciuto o cartella vuota | come `analizza`, più la libreria di Foto del Mac (`.photoslibrary`, da esportare) | come `anteprima` (non si scrive niente) | — |
 | 5 | — | lo spazio libero sulla destinazione non basta (se vale anche 1, vince 1) | spazio che non basta prima di cominciare (non si scrive niente), oppure disco pieno durante il lavoro (si riprende rilanciando) | — |
 | 6 | — | — | fermata di prova (`--prova`) | fermata di prova (`--prova`) |
 | 7 | — | — | finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto), anche file della posta (indice o allegati) non verificati; i messaggi illeggibili **non** danno 7: sono copiati in `Posta/Da controllare.mbox` e detti fra gli avvisi | finito, ma alcuni file scritti dal programma restano (cambiati dopo la copia, originale sparito o cambiato nel backup, collegamento al loro posto): elenco con il motivo; senza `--si`: resterebbero |
@@ -578,11 +666,13 @@ Il riordino sul posto e il suo annullamento:
 |---|---|---|
 | 0 | senza `--consenso`: anteprima pronta (nulla toccato); con `RIORDINA`: finito, verificato, tolti gli zip che si potevano togliere (anche rilanciato su un riordino finito) | con `--si`: ogni file è tornato nel backup (gli zip tolti come cartelle); senza: tutto si potrebbe rimettere |
 | 1 | errore, parola di consenso sbagliata, destinazione che non va (non è figlia diretta del backup, è un altro disco, nome non semplice, non vuota, copia nuova o riordino annullato), backup su un disco di rete o in iCloud Drive, spazio libero che non si sa leggere, un altro risultato del programma nel backup; nulla toccato | come per la copia nuova (con `--backup` diverso dalla cartella che contiene il risultato: rifiutato) |
-| 2, 3 | come `analizza` | — |
-| 4 | copia di iCloud Foto (riordino al passo 8) | — |
+| 2, 3 | come `anteprima` | — |
 | 5 | lo spazio per il picco più il margine non c'è: detto **prima** di cominciare (nulla toccato); oppure disco pieno durante il lavoro (si riprende) | — |
 | 6 | fermata di prova (`--prova`) | fermata di prova (`--prova`) |
 | 7 | finito, ma qualche file è da controllare o qualche zip resta perché un controllo non è tornato (nessun file perso) | qualche file non è tornato nel backup (cambiato dopo il riordino, posto già occupato, spazio per i doppioni): resta nel risultato, da controllare |
+
+Il codice 4 non si usa più: fino al passo 7 voleva dire «copia di iCloud Foto riconosciuta, ma non ancora
+riordinabile».
 
 ## Come si prova
 
@@ -619,6 +709,10 @@ swift run riordino sulposto /tmp/sulposto --destinazione /tmp/sulposto/Riordinat
 ls /tmp/sulposto                                    # Riordinato e lo zip 005 (incompleto: resta)
 swift run riordino annulla --destinazione /tmp/sulposto/Riordinato --si                     # i file tornano
 ls "/tmp/sulposto/Takeout ripristinato"             # i file degli zip tolti, come cartelle
+# iCloud Foto (passo 8): stessi comandi; e la prova completa dal comando, con Python
+swift run riordino anteprima /tmp/archivio-finto/icloud --fuso Europe/Rome                 # 3 zip di privacy.apple.com
+swift run riordino copia /tmp/archivio-finto/icloud-estratto --destinazione /tmp/icloud    # le stesse parti estratte
+python3 -I prove/prova-icloud.py /tmp/archivio-finto "$(swift build --show-bin-path)/riordino"   # sul Mac: --mac
 ```
 
 Su Linux senza Swift installato: `docker run --rm -v "$PWD":/w -w /w swift:6.0 swift test`.
@@ -669,7 +763,8 @@ il fuso orario, i nomi compatibili, la destinazione (dentro il backup, non vuota
 piano due volte, uno zip con percorsi `..` e `/`, le date nei nomi, l'impronta SHA-256 (vettori ufficiali) e che
 **backup e destinazione restino identici** byte per byte (la destinazione che non esiste non viene creata).
 Se cambi `crea-archivio-finto.py`, aggiorna `ArchivioFintoTests.swift` e `PianificatoreTests.swift` (e, per la posta,
-`PostaTests.swift`, `prove/controlla-posta.py` e i conti della CI).
+`PostaTests.swift`, `prove/controlla-posta.py` e i conti della CI; per iCloud, `ICloudTests.swift` e
+`prove/prova-icloud.py`).
 
 ## Com'è fatto
 
@@ -686,7 +781,9 @@ Sources/MotoreRiordino/
   Analisi/                     analisi completa e scheda in italiano
   Impronte/                    SHA-256 scritta da zero (su Linux non c'è CryptoKit)
   Pianificatore/               il piano (Piano.swift), le regole (Regole.swift), la destinazione
-                               (Destinazione.swift), il Pianificatore e l'anteprima in parole
+                               (Destinazione.swift), il Pianificatore e l'anteprima in parole; per iCloud Foto
+                               PianificatoreICloud.swift (le proposte) e RegoleICloud.swift (date di Apple,
+                               stesso scatto)
   Esecutore/                   la copia nuova: Recinto (l'unico che scrive e sposta), RimozioneControllata
                                (l'unica che toglie), Registro, Esecutore, Verificatore, IndiceViste (Viste.html),
                                RapportoCopia (rapporto in JSON e parole); il riordino sul posto: SulPosto
@@ -698,6 +795,7 @@ Tests/MotoreRiordinoTests/     prove (XCTest)
 prove/crea-archivio-finto.py   l'archivio finto (solo libreria standard di Python)
 prove/controlla-posta.py       controllo indipendente della posta di una copia (CI)
 prove/crea-mbox-grande.py      una casella finta grande, scritta a pezzi; prove/prova-mbox-grande.py la copia e misura
+prove/prova-icloud.py          iCloud Foto dal comando (anteprima, copia, sul posto, annullamento), controllato con Python
 ```
 
 Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della documentazione di immich-go
@@ -714,7 +812,10 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
    in più, con il suo consenso.
 3. Della posta (7) mancano: le schermate (con il passo 9) e la prova su una casella vera da decine di GB, su un
    disco esterno (vedi «Per il passo 7» più sotto).
-4. iCloud (8): il piano per le copie di iCloud Foto (date dai CSV, album, ricordi).
+4. Di iCloud Foto (8) mancano: le altre forme della spec § 6.2, cioè gli zip scaricati da iCloud.com (senza CSV, al
+   massimo 1000 elementi per zip) e la cartella generica «foto e video senza metadati Apple», che oggi non si
+   riconoscono (codice 3); la libreria `.photoslibrary` (§ 16); la schermata «Non è giusto? Scegli tu il tipo»; la
+   prova su un export vero di privacy.apple.com (vedi «Per il passo 8» più sotto).
 5. Distribuzione sul Mac e pagina sul sito (9). Ora **non** c'è nessuna pagina e nessun nodo della mappa.
 6. Da aggiungere al Pianificatore: la **data dentro il file** (EXIF/QuickTime), che per la spec
    viene prima del JSON; oggi le foto senza JSON e senza data nel nome finiscono in `Senza data` anche se la data ce
@@ -817,3 +918,24 @@ Per il passo 7 (posta):
   secondi con la build ottimizzata, su Linux e sul Mac di GitHub).
 - Sul Mac la riserva «autorelease» si svuota a ogni pezzo nelle letture dei file e nella posta; i cicli «file per
   file» della copia e dell'annullamento non la svuotano: con decine di migliaia di file la memoria non è misurata.
+
+Per il passo 8 (iCloud Foto):
+
+- Il formato e il fuso di `originalCreationDate` in un export del 2026 (la ricerca, § A1, ha visto
+  «Saturday June 4,2022 12:11 PM GMT», in UTC); le colonne di `Photo Details.csv` (si leggono per nome, in qualsiasi
+  ordine) e se l'elenco sta in `Photos/` accanto alle foto in ogni parte.
+- Come privacy.apple.com chiama la versione modificata e il video delle Live Photo (qui: `IMG_E1234`, stesso nome con
+  `.MOV`), se le `.AAE` ci sono, e il nome della cartella delle eliminate di recente (`Recently Deleted`, una sola
+  fonte; il programma riconosce anche «Eliminati di recente»).
+- Se le colonne `hidden`, `deleted`, `favorite` dicono `yes`/`no` o `true`/`false` (il programma accetta entrambe, e
+  `1`/`0`).
+- Se gli elenchi degli album citano i file per nome (qui sì) e come si comportano con nomi uguali in parti diverse.
+- Il nome della cartella `.icloudpd-pruned` e del video `_HEVC.MOV` nelle versioni recenti di icloudpd.
+- [PROPOSTA] da confermare con Davide: i nomi `Foto/Eliminati di recente`, `Foto/Nascosti`, `Foto/Non più su iCloud`
+  e la loro precedenza; la vista `Foto/Album/Preferiti`; i ricordi senza viste; gli elenchi CSV in
+  `Foto/.metadati/<parte>/…`; `.AAE` e `.xmp` in `Foto/.metadati/` accanto al percorso della foto; un giorno di
+  tolleranza per lo stesso scatto; la riga del CSV valida solo nella stessa cartella della stessa parte; il nome di un
+  album cercato prima nella stessa parte e poi in tutto il backup (ambiguo: nessuna vista); il doppione tenuto nella
+  prima parte; `iCloud ripristinato` per l'annullamento sul posto; il risultato di iCloud con la stessa struttura
+  `Foto/…` di Takeout, in una sua destinazione; l'esportazione dall'app Foto riordinata con le stesse regole (senza
+  CSV: data dal nome o `Senza data`).

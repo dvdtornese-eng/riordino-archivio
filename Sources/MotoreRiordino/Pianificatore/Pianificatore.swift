@@ -4,8 +4,10 @@
 // non si scrive, sposta o cancella nulla. Il piano è sempre lo stesso per lo stesso backup e le stesse opzioni:
 // ogni elenco ha un ordine fisso, nessun dizionario decide l'ordine, nessuna data «di oggi» entra nel piano.
 //
-// In questo passo si pianifica solo Google Takeout (Foto, Posta, Drive, Documenti, Altro).
-// iCloud Foto è il passo 8 della spec: per ora il piano dice che non è ancora gestito.
+// Si pianificano Google Takeout (Foto, Posta, Drive, Documenti, Altro) e le copie di iCloud Foto (passo 8,
+// PianificatoreICloud.swift): le due procedure passano dalle stesse fasi (destino di ogni file → doppioni per contenuto →
+// dati accanto alla foto → nomi → viste → conti) e non si mescolano mai (una cartella mista si rifiuta).
+// La libreria di Foto del Mac (.photoslibrary) non si apre: il piano dice come esportarla.
 
 import Foundation
 
@@ -29,18 +31,24 @@ public enum Pianificatore {
 
     /// Codice di uscita di «riordino anteprima» (coerente con «riordino analizza»):
     /// 0 piano pronto; 1 destinazione che non si può usare o conti che non tornano; 2 cartella mista;
-    /// 3 vuota o non riconosciuta; 4 iCloud Foto (non ancora riordinabile); 5 spazio insufficiente.
+    /// 3 vuota, non riconosciuta o non gestita (libreria di Foto del Mac); 5 spazio insufficiente.
+    /// (Il 4 voleva dire «iCloud Foto, non ancora riordinabile»: dal passo 8 iCloud Foto si riordina e il 4 non c'è più.)
     public static func codiceDiUscita(_ piano: Piano) -> Int32 {
-        switch piano.riconoscimento.tipo {
-        case .misto: return 2
-        case .sconosciuto, .vuoto: return 3
-        case .iCloudFoto: return 4
-        case .googleTakeout: break
-        }
+        if !Self.siRiordina(piano.riconoscimento) { return piano.riconoscimento.tipo == .misto ? 2 : 3 }
         if !piano.pronto || !piano.conti.tornano { return 1 }
         if let d = piano.destinazione, !d.usabile { return 1 }
         if piano.spazio.basta == false { return 5 }
         return 0
+    }
+
+    /// Il tipo di backup ha un piano? Google Takeout e le copie di iCloud Foto sì; la libreria di Foto del Mac,
+    /// le cartelle miste, vuote o non riconosciute no.
+    public static func siRiordina(_ r: Riconoscimento) -> Bool {
+        switch r.tipo {
+        case .googleTakeout: return true
+        case .iCloudFoto: return r.formaICloud != .libreriaFoto
+        case .misto, .sconosciuto, .vuoto: return false
+        }
     }
 }
 
@@ -49,7 +57,8 @@ public enum Pianificatore {
 enum Area: Int, Comparable {
     /// Foto/AAAA/… e Foto/Senza data/: l'albero per data.
     case alberoFoto = 0
-    /// Foto/Archivio, Cestino di Google, Bloccate, Condivise dal partner.
+    /// Foto/Archivio, Cestino di Google, Bloccate, Condivise dal partner; per iCloud Nascosti, Eliminati di recente,
+    /// Non più su iCloud.
     case fotoSeparate = 1
     case drive = 2
     case altro = 3
@@ -73,8 +82,20 @@ struct Proposta {
     var confrontaContenuto = false
     /// Nome della cartella dell'album (già reso sicuro), per la vista Foto/Album/.
     var album: String?
+    /// iCloud: gli album di Apple (e le preferite) in cui compare: una vista Foto/Album/<album>/ per ognuno.
+    var visteAlbum: [VistaAlbum] = []
+    /// iCloud: il percorso d'origine per la precedenza fra copie, con il nome della parte davanti anche per i file
+    /// negli zip («iCloud Photos Part 1 of 3/Photos/IMG_0104.JPG»): gli zip e le stesse parti già estratte danno lo
+    /// stesso risultato. nil = il percorso del file così com'è.
+    var origine: String?
     /// Solo Drive: percorso dentro Drive (per la vista per contesto).
     var dentroDrive: [String]?
+}
+
+/// Una vista d'album chiesta per un file (iCloud): il nome dell'album e perché.
+struct VistaAlbum: Equatable {
+    var album: String
+    var motivo: String
 }
 
 struct Pianificazione {
@@ -92,6 +113,10 @@ struct Pianificazione {
     var doppioneDi: [Int: Int] = [:]
     /// File di dati JSON → la foto di cui è il JSON proprio.
     var fotoDelJSON: [Int: Int] = [:]
+    /// iCloud: istruzioni .AAE e .xmp → la foto (capo dello scatto) accanto a cui vanno in Foto/.metadati.
+    var datiDelloScatto: [Int: Int] = [:]
+    /// iCloud: i problemi trovati facendo il piano (date illeggibili, album ambigui, foto nascoste…).
+    var problemiICloud: [Problema] = []
     var letturaFallita: [String] = []
 
     init(lavoro: Lavoro, analisi: Analisi, opzioni: OpzioniPiano) {
@@ -109,20 +134,34 @@ struct Pianificazione {
         compatibili = opzioni.nomiCompatibili ?? EsameDestinazione.vuoleNomiCompatibili(destinazione?.tipoVolume)
         let registrate = OpzioniRegistrate(schemaFoto: opzioni.schemaFoto, fusoOrario: opzioni.fusoOrario.identifier,
                                            nomiCompatibili: compatibili, regoleContesto: opzioni.regoleContesto)
-        guard analisi.riconoscimento.tipo == .googleTakeout else { return pianoNonPronto(registrate) }
+        guard Pianificatore.siRiordina(analisi.riconoscimento) else { return pianoNonPronto(registrate) }
 
-        let servizi = lavoro.serviziGoogle()
-        let foto = servizi.foto.map { lavoro.classificaFoto(indici: servizi.perServizio[$0]!) }
-        proponi(servizi: servizi, foto: foto)
-        cercaDoppioniPerContenuto()
-        collocaMetadati()
-        cercaDoppioniNelloStessoPosto()
-
-        // file che nasceranno nei passi successivi: i loro nomi si tengono liberi
-        let produrre = servizi.posta == nil ? daProdurre(posta: nil)
-            : daProdurre(posta: analisi.google?.posta ?? RiepilogoPosta(cartella: servizi.posta!))
+        // le stesse fasi per i due tipi: destino di ogni file → doppioni per contenuto → dati accanto alla foto →
+        // doppioni nello stesso posto; poi (qui sotto, in comune) nomi, viste, voci e conti
+        let produrre: [DaProdurre]
+        let richiesteViste: [RichiestaVista]
+        var conDrive = false
+        if analisi.riconoscimento.tipo == .googleTakeout {
+            let servizi = lavoro.serviziGoogle()
+            let foto = servizi.foto.map { lavoro.classificaFoto(indici: servizi.perServizio[$0]!) }
+            proponi(servizi: servizi, foto: foto)
+            cercaDoppioniPerContenuto()
+            collocaMetadati()
+            cercaDoppioniNelloStessoPosto()
+            // file che nasceranno nei passi successivi: i loro nomi si tengono liberi
+            produrre = servizi.posta == nil ? daProdurre(posta: nil)
+                : daProdurre(posta: analisi.google?.posta ?? RiepilogoPosta(cartella: servizi.posta!))
+            conDrive = servizi.drive != nil
+        } else {
+            // iCloud Foto (procedura A, PianificatoreICloud.swift)
+            proponiICloud()
+            cercaDoppioniPerContenuto()
+            collocaMetadatiICloud()
+            cercaDoppioniNelloStessoPosto()
+            produrre = daProdurre(posta: nil)
+        }
         // viste richieste (album, documenti, contesto, posto dei doppioni)
-        let richiesteViste = richiesteDiViste(foto: foto)
+        richiesteViste = richiesteDiViste()
 
         // nomi: prima i file del piano, poi le viste; chi viene prima nell'ordine tiene il nome
         let fisici = elementi.indices.filter { proposte[$0].percorso != nil && doppioneDi[$0] == nil }
@@ -182,7 +221,8 @@ struct Pianificazione {
 
         let conti = contiDel(voci: voci, viste: viste)
         let spazio = spazioPer(conti)
-        let problemi = analisi.problemi + problemiDel(voci: voci, viste: viste, conti: conti, spazio: spazio, drive: servizi.drive != nil)
+        let problemi = analisi.problemi + problemiICloud
+            + problemiDel(voci: voci, viste: viste, conti: conti, spazio: spazio, drive: conDrive)
         let spiegazione = "Piano pronto: \(Testo.conta(conti.nelBackup.file, "file", "file")) del backup, "
             + (conti.tornano ? "ognuno con il suo posto." : "ma i conti NON tornano: c'è un errore nel programma.")
         return Piano(sorgente: lavoro.inventario.cartella.path, riconoscimento: analisi.riconoscimento, pronto: true,
@@ -197,9 +237,6 @@ struct Pianificazione {
         switch r.tipo {
         case .iCloudFoto where r.formaICloud == .libreriaFoto:
             spiegazione = r.spiegazione
-        case .iCloudFoto:
-            spiegazione = "È una copia di iCloud Foto: il suo riordino arriverà in un passo successivo. "
-                + "Per ora posso solo dirti cosa c'è dentro (riordino analizza)."
         default:
             spiegazione = "Non preparo un piano: " + r.spiegazione
         }
@@ -300,27 +337,35 @@ struct Pianificazione {
                 p = Proposta(categoria: .takeout, destino: .lasciatoComE, percorso: [NomiRisultato.altro] + posto.dentro,
                              motivo: "file di Takeout fuori dai servizi (per esempio l'indice archive_browser.html): copiato senza modifiche")
             }
-            // nomi sicuri sul disco di destinazione
-            if let percorso = p.percorso {
-                var sicuro: [String] = []
-                for c in percorso {
-                    let (n, motivo) = NomiSicuri.nome(c, compatibili: compatibili)
-                    sicuro.append(n)
-                    if let m = motivo { p.nomeCambiato = Testo.unisci(p.nomeCambiato, "«\(Percorsi.nfc(c))»: \(m)") }
-                }
-                p.percorso = sicuro
-                if let a = p.album { p.album = NomiSicuri.nome(a, compatibili: compatibili).nome }
-            }
-            // file che non si possono estrarre: nessuna azione, si dice perché
-            if let v = e.voce, v.cifrata || !v.metodoGestito {
-                p.destino = .nonRiconosciuto
-                p.percorso = nil
-                p.confrontaContenuto = false
-                p.album = nil
-                p.dentroDrive = nil
-                p.motivo = v.cifrata ? "è protetto da password: non posso estrarlo" : "è compresso in un modo che non so leggere: non posso estrarlo"
-            }
+            rifinisci(&p, e)
             proposte[k] = p
+        }
+    }
+
+    /// Per ogni proposta, Google o iCloud: nomi sicuri sul disco di destinazione (anche quelli degli album), e nessuna
+    /// azione per i file che non si possono estrarre (si dice perché).
+    func rifinisci(_ p: inout Proposta, _ e: Elemento) {
+        if let percorso = p.percorso {
+            var sicuro: [String] = []
+            for c in percorso {
+                let (n, motivo) = NomiSicuri.nome(c, compatibili: compatibili)
+                sicuro.append(n)
+                if let m = motivo { p.nomeCambiato = Testo.unisci(p.nomeCambiato, "«\(Percorsi.nfc(c))»: \(m)") }
+            }
+            p.percorso = sicuro
+            if let a = p.album { p.album = NomiSicuri.nome(a, compatibili: compatibili).nome }
+            p.visteAlbum = p.visteAlbum.map {
+                VistaAlbum(album: NomiSicuri.nome($0.album, compatibili: compatibili).nome, motivo: $0.motivo)
+            }
+        }
+        if let v = e.voce, v.cifrata || !v.metodoGestito {
+            p.destino = .nonRiconosciuto
+            p.percorso = nil
+            p.confrontaContenuto = false
+            p.album = nil
+            p.visteAlbum = []
+            p.dentroDrive = nil
+            p.motivo = v.cifrata ? "è protetto da password: non posso estrarlo" : "è compresso in un modo che non so leggere: non posso estrarlo"
         }
     }
 
@@ -395,6 +440,9 @@ struct Pianificazione {
         case .jsonCompagna: return "presa dal file di dati della foto: è il video di una Live Photo"
         case .stessoNome: return "presa dalla foto con lo stesso nome nella stessa cartella (stesso scatto, per esempio RAW + JPEG)"
         case .nomeFile: return "scritta nel nome del file"
+        case .csvApple: return "presa dalla sua riga di «Photo Details.csv» (originalCreationDate, in UTC)"
+        case .cartellaGiorno: return "presa dalle cartelle anno/mese/giorno in cui stava (come le scrive icloudpd)"
+        case .stessoScatto: return "presa dall'altro file dello stesso scatto (Live Photo o versione modificata): restano insieme"
         }
     }
 
@@ -406,7 +454,7 @@ struct Pianificazione {
         let e = elementi[k]
         return ChiaveOrdine(percorso: p.percorso.map(NomiSicuri.chiave) ?? "", area: p.area.rawValue,
                             senzaData: p.data == nil && (p.categoria == .foto || p.categoria == .video) ? 1 : 0,
-                            rango: p.rango, origine: e.percorsoNFC, archivio: e.archivio ?? -1, indice: k)
+                            rango: p.rango, origine: p.origine ?? e.percorsoNFC, archivio: e.archivio ?? -1, indice: k)
     }
 
     /// Precedenza fra copie identiche: prima l'albero delle foto, poi le foto separate, poi Drive;
@@ -528,7 +576,7 @@ struct Pianificazione {
         static func < (a: ChiaveVista, b: ChiaveVista) -> Bool { (a.percorso, a.tipo, a.di) < (b.percorso, b.tipo, b.di) }
     }
 
-    func richiesteDiViste(foto: ClassificazioneFoto?) -> [RichiestaVista] {
+    func richiesteDiViste() -> [RichiestaVista] {
         var r: [RichiestaVista] = []
         func aggiungi(_ tipo: TipoVista, _ percorso: [String], di: Int, _ motivo: String, _ cambio: String?) {
             let ordineTipo = TipoVista.allCases.firstIndex(of: tipo)!
@@ -543,6 +591,10 @@ struct Pianificazione {
             if let album = p.album {
                 aggiungi(.album, [NomiRisultato.foto, NomiRisultato.album, album, nome], di: fisico,
                          "è nell'album «\(album)»", p.nomeCambiato)
+            }
+            // iCloud: gli album di Apple e le preferite (Foto/Album/<album>/<nome>)
+            for v in p.visteAlbum {
+                aggiungi(.album, [NomiRisultato.foto, NomiRisultato.album, v.album, nome], di: fisico, v.motivo, p.nomeCambiato)
             }
             // Drive: Documenti/<Tipo>/<AAAA>/<nome> e Documenti/Per contesto/<contesto>/<nome>
             if let dentro = p.dentroDrive {

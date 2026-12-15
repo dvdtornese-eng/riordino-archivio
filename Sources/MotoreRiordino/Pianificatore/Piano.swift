@@ -5,7 +5,7 @@
 //
 // Destini (ogni file ne ha uno e uno solo, spec § 11.1):
 //   sistemato         va nel nuovo ordine: Foto/AAAA/AAAA-MM/…, Posta/…, Drive/…
-//   metadati          file di dati JSON di Google Foto, conservato in Foto/.metadati/ (D6: foto intatte)
+//   metadati          file di dati (JSON di Google Foto; CSV, .AAE e .xmp di Apple), in Foto/.metadati/ (D6: foto intatte)
 //   doppione          stesso contenuto (SHA-256) di un altro file del piano: nessuna copia in più (D4)
 //   lasciato-com-e    copiato senza modifiche (servizi non gestiti in Altro/, file accessori della posta)
 //   non-riconosciuto  il programma non sa dove metterlo: va in «Da controllare/» con il motivo
@@ -35,9 +35,9 @@ public enum Azione: String, Codable, Sendable {
 public enum CategoriaFile: String, Codable, Sendable, CaseIterable {
     case foto
     case video
-    /// File JSON del servizio Foto (dati delle foto, degli album, altri).
+    /// File di dati delle foto: JSON di Google Foto; per iCloud gli elenchi CSV, le istruzioni .AAE, i .xmp.
     case datiFoto = "dati-foto"
-    /// Nel servizio Foto ma né foto, né video, né JSON.
+    /// Nel servizio Foto (o nella copia di iCloud Foto) ma né foto, né video, né file di dati.
     case altroFoto = "altro-foto"
     case posta
     /// Nel servizio Posta ma non è una mbox.
@@ -63,15 +63,22 @@ public enum FonteData: String, Codable, Sendable {
     case stessoNome = "stesso-nome"
     /// Data scritta nel nome del file (IMG_20190714_…, Screenshot_2021-06-15…).
     case nomeFile = "nome-file"
+    /// iCloud: colonna «originalCreationDate» della sua riga di «Photo Details.csv» (in UTC, portata al fuso del piano).
+    case csvApple = "csv-apple"
+    /// iCloud: le cartelle anno/mese/giorno in cui sta (icloudpd), così come sono scritte.
+    case cartellaGiorno = "cartella-giorno"
+    /// iCloud: la data dell'altro file dello stesso scatto (Live Photo, versione modificata): restano insieme.
+    case stessoScatto = "stesso-scatto"
 }
 
 public struct DataFoto: Codable, Sendable, Equatable {
     /// Giorno «AAAA-MM-GG» nel fuso orario del piano (per le date del JSON) o così com'è nel nome.
     public let giorno: String
     public let fonte: FonteData
-    /// Istante in secondi Unix (UTC), se la data viene da un JSON.
+    /// Istante in secondi Unix (UTC), se la data viene da un JSON o da una data di Apple con il fuso orario.
     public let istante: Int64?
-    /// Numero (`n`) del file da cui viene la data (il JSON, o la foto compagna); nil se viene dal nome.
+    /// Numero (`n`) del file da cui viene la data (il JSON, il CSV di Apple, o la foto compagna); nil se viene dal nome
+    /// del file o delle cartelle.
     public let da: Int?
 }
 

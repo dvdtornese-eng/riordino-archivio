@@ -50,7 +50,7 @@ public struct RegolaContesto: Codable, Sendable, Equatable {
 public struct OpzioniPiano: Sendable {
     public var schemaFoto: SchemaFoto = .annoMese
     /// Fuso orario delle cartelle per data. La spec propone l'ora locale del Mac (§ 8.1 [PROPOSTA]);
-    /// le date dei JSON di Google sono in UTC e si convertono in questo fuso.
+    /// le date dei JSON di Google e quelle di «Photo Details.csv» di Apple sono in UTC e si convertono in questo fuso.
     public var fusoOrario: TimeZone = .current
     /// Sostituisce i caratteri vietati su exFAT, FAT e NTFS. nil = lo decide il tipo del volume di destinazione.
     public var nomiCompatibili: Bool?
@@ -82,6 +82,14 @@ public enum NomiRisultato {
     public static let cestino = "Cestino di Google"
     public static let bloccate = "Bloccate"
     public static let partner = "Condivise dal partner"
+    /// iCloud [PROPOSTA]: le foto nascoste in Foto di Apple (colonna «hidden»), separate dalle altre, senza viste.
+    public static let nascosti = "Nascosti"
+    /// iCloud [PROPOSTA]: le foto che erano in «Eliminati di recente» (colonna «deleted», o la loro cartella).
+    public static let eliminatiDiRecente = "Eliminati di recente"
+    /// iCloud [PROPOSTA]: i file che icloudpd ha messo da parte perché non sono più su iCloud (.icloudpd-pruned).
+    public static let nonPiuSuICloud = "Non più su iCloud"
+    /// iCloud [PROPOSTA]: la vista delle preferite (colonna «favorite»), Foto/Album/Preferiti/.
+    public static let preferiti = "Preferiti"
     public static let perContesto = "Per contesto"
     public static let allegati = "Allegati"
     /// Indice cliccabile delle viste, dove il disco non sa fare i cloni (D4).

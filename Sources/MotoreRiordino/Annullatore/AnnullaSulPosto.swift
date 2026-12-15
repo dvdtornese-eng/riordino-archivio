@@ -17,9 +17,10 @@
 //      - un file estratto da uno zip ANCORA nel backup è una copia: si toglie come nella copia nuova (solo se
 //        l'originale nello zip è ancora uguale);
 //      - un file estratto da uno zip TOLTO torna in «Takeout ripristinato/<nome dello zip senza .zip>/<percorso che
-//        aveva nello zip>», con i nomi resi sicuri come nel risultato. Gli zip NON tornano zip (spec § 9.3): tornano i
-//        loro file, identici. La cartella si sceglie libera al primo annullamento («Takeout ripristinato», o con un
-//        numero) e si scrive nella riga «annulla»: i giri dopo usano la stessa;
+//        aveva nello zip>» (per una copia di iCloud Foto in «iCloud ripristinato/…» [PROPOSTA]), con i nomi resi sicuri
+//        come nel risultato. Gli zip NON tornano zip (spec § 9.3): tornano i loro file, identici. La cartella si sceglie
+//        libera al primo annullamento («Takeout ripristinato», o con un numero) e si scrive nella riga «annulla»: i giri
+//        dopo usano la stessa;
 //  4. i temporanei del programma (nel risultato e nel backup, solo quelli che il registro nomina) e le cartelle del
 //     risultato rimaste vuote. Restano la cartella del risultato e `.riordino/` (la storia del lavoro): dentro c'è
 //     `esecuzione.json`, così le analisi dopo non la contano nel backup.
@@ -38,6 +39,13 @@ import Darwin
 struct ContestoSulPosto {
     /// Il nome della cartella del backup dove tornano i file degli zip tolti (con « (2)», « (3)»… se c'è già).
     static let nomeRipristino = "Takeout ripristinato"
+    /// Lo stesso per una copia di iCloud Foto [PROPOSTA]: i file non si mescolano con quelli di un Takeout.
+    static let nomeRipristinoICloud = "iCloud ripristinato"
+
+    /// La cartella del ripristino per il tipo di backup (Google se non si sa).
+    static func nomeRipristino(per tipo: TipoBackup?) -> String {
+        tipo == .iCloudFoto ? nomeRipristinoICloud : nomeRipristino
+    }
 
     let piano: Piano
     /// Gli zip tolti dal riordino (percorsi nel backup), in ordine.
@@ -61,7 +69,9 @@ struct ContestoSulPosto {
             }
         }
         var ripristino = lettura.ripristino
-        if ripristino == nil, !tolti.isEmpty { ripristino = try nomeLibero(recinto) }
+        if ripristino == nil, !tolti.isEmpty {
+            ripristino = try nomeLibero(recinto, base: nomeRipristino(per: piano.riconoscimento.tipo))
+        }
         var posti: [Int: String] = [:]
         if let r = ripristino, !tolti.isEmpty {
             let insieme = Set(tolti)
@@ -87,14 +97,15 @@ struct ContestoSulPosto {
         return ContestoSulPosto(piano: piano, zipTolti: tolti, ripristino: ripristino, posti: posti)
     }
 
-    /// La prima cartella «Takeout ripristinato», «Takeout ripristinato (2)»… che non c'è nel backup.
-    static func nomeLibero(_ recinto: Recinto) throws -> String {
+    /// La prima cartella «Takeout ripristinato», «Takeout ripristinato (2)»… (o «iCloud ripristinato»…) che non c'è
+    /// nel backup.
+    static func nomeLibero(_ recinto: Recinto, base: String = nomeRipristino) throws -> String {
         for i in 1...1000 {
-            let nome = i == 1 ? nomeRipristino : NomiSicuri.conNumero(nomeRipristino, i)
+            let nome = i == 1 ? base : NomiSicuri.conNumero(base, i)
             if let r = recinto.nomeNelBackup, NomiSicuri.chiave([nome]) == NomiSicuri.chiave([r]) { continue }
             if try recinto.tipo([nome], lato: .backup) == .nessuna { return nome }
         }
-        throw NonTolto("non trovo un nome libero per la cartella «\(nomeRipristino)» nel backup")
+        throw NonTolto("non trovo un nome libero per la cartella «\(base)» nel backup")
     }
 }
 

@@ -15,8 +15,9 @@
 //    di dati (metadati) e quelli «lasciati com'è» si estraggono come gli altri. Se un controllo non torna lo zip
 //    RESTA, con il motivo (riga «tenuto»): nel dubbio non si toglie nulla;
 //  - restano sempre: gli zip incompleti o illeggibili, quelli con file che non si possono leggere (password,
-//    compressione sconosciuta) e gli zip che non hanno il nome di una parte di Google Takeout (per esempio uno zip
-//    dell'utente dentro Drive: il suo contenuto si estrae, ma lo zip è un suo documento). I doppioni SCIOLTI restano
+//    compressione sconosciuta) e gli zip che non hanno il nome di una parte del backup (per Google Takeout
+//    «takeout-…-001.zip», per iCloud Foto «iCloud Photos Part 1 of 3.zip»: per esempio uno zip dell'utente dentro
+//    Drive: il suo contenuto si estrae, ma lo zip è un suo documento). I doppioni SCIOLTI restano
 //    dove sono (non si cancella mai un file sciolto) [PROPOSTA]; le cartelle vecchie rimaste vuote restano [PROPOSTA];
 //  - lo spazio (§ 9.4): non serve quanto tutto il backup, ma il massimo che si occupa in più durante il lavoro (picco),
 //    più il 10 % e il margine di lavoro (2 GB). L'ORDINE degli zip è scelto per liberare spazio presto (vedi
@@ -158,19 +159,27 @@ public enum OrdineZip {
 public enum SulPosto {
     public static let modalita = "sul-posto"
 
-    /// Le avvertenze da mostrare prima di lavorare sul backup (spec § 9.3), in parole semplici.
-    public static let avvertenze: [String] = [
-        "Stai per lavorare direttamente sul tuo backup.",
-        "Se il programma si interrompe (corrente, disco staccato, Mac spento), riprende da dove era rimasto: ogni mossa "
-            + "è scritta in un registro.",
-        "Puoi annullare tutto e riavere i file nella disposizione di prima (riordino annulla).",
-        "Ma gli zip, una volta svuotati e tolti, non tornano zip: tornano i file che contenevano, identici, nelle loro "
-            + "cartelle originali (dentro «Takeout ripristinato»). Se ti serve la copia esatta degli zip scaricati da "
-            + "Google, scegli «Copia nuova» (riordino copia) oppure tieni gli zip su un altro disco.",
-        "Un difetto del disco durante il lavoro può danneggiare i file che si stanno spostando. Con la copia nuova "
-            + "questo rischio non c'è.",
-        "Per cominciare scrivi la parola RIORDINA (con --consenso RIORDINA).",
-    ]
+    /// Le avvertenze da mostrare prima di lavorare su un backup di Google Takeout (spec § 9.3), in parole semplici.
+    public static let avvertenze: [String] = avvertenze(per: .googleTakeout)
+
+    /// Le avvertenze (spec § 9.3) per il tipo di backup: cambiano solo la cartella dove tornerebbero i file degli zip
+    /// tolti e chi ha fatto gli zip. Prima di sapere il tipo (rifiuti della prima ora) si usano quelle di Google.
+    public static func avvertenze(per tipo: TipoBackup?) -> [String] {
+        let apple = tipo == .iCloudFoto
+        return [
+            "Stai per lavorare direttamente sul tuo backup.",
+            "Se il programma si interrompe (corrente, disco staccato, Mac spento), riprende da dove era rimasto: ogni mossa "
+                + "è scritta in un registro.",
+            "Puoi annullare tutto e riavere i file nella disposizione di prima (riordino annulla).",
+            "Ma gli zip, una volta svuotati e tolti, non tornano zip: tornano i file che contenevano, identici, nelle loro "
+                + "cartelle originali (dentro «\(ContestoSulPosto.nomeRipristino(per: tipo))»). Se ti serve la copia esatta "
+                + "degli zip scaricati da " + (apple ? "Apple (privacy.apple.com)" : "Google")
+                + ", scegli «Copia nuova» (riordino copia) oppure tieni gli zip su un altro disco.",
+            "Un difetto del disco durante il lavoro può danneggiare i file che si stanno spostando. Con la copia nuova "
+                + "questo rischio non c'è.",
+            "Per cominciare scrivi la parola RIORDINA (con --consenso RIORDINA).",
+        ]
+    }
 
     /// Riordina sul posto il backup in `cartella`, con il risultato in `opzioni.piano.destinazione` (o riprende il
     /// riordino cominciato lì). Senza la parola di consenso è un'ANTEPRIMA: non si tocca nulla.
@@ -178,10 +187,13 @@ public enum SulPosto {
     public static func riordina(cartella: URL, opzioni: OpzioniSulPosto,
                                 avanzamento: ((Avanzamento) -> Void)? = nil) throws -> RapportoSulPosto {
         let backup = EsameDestinazione.risolvi(cartella)
+        // le avvertenze del tipo di backup, appena il piano lo dice
+        var tipo: TipoBackup?
         func rifiuta(_ codice: Int32, _ spiegazione: String, _ destinazione: String = "") -> RapportoSulPosto {
             var r = RapportoSulPosto(backup: backup.path, destinazione: destinazione, stato: .rifiutato, codice: codice,
                                      spiegazione: spiegazione + " Non ho toccato nulla.")
-            r.avvertenze = avvertenze
+            r.avvertenze = avvertenze(per: tipo)
+            r.ripristino = tipo.map { ContestoSulPosto.nomeRipristino(per: $0) }
             return r
         }
         guard let destinazione = opzioni.piano.destinazione else {
@@ -278,16 +290,15 @@ public enum SulPosto {
                 return rifiuta(1, "Non riesco a leggere il backup: \(error).", dest.path)
             }
         }
+        tipo = piano.riconoscimento.tipo
         func rifiutaConProblemi(_ codice: Int32, _ spiegazione: String) -> RapportoSulPosto {
             var r = rifiuta(codice, spiegazione, dest.path)
             r.problemi = Esecutore.problemiDelBackup(piano)
             return r
         }
-        switch piano.riconoscimento.tipo {
-        case .misto: return rifiutaConProblemi(2, piano.spiegazione)
-        case .sconosciuto, .vuoto: return rifiutaConProblemi(3, piano.spiegazione)
-        case .iCloudFoto: return rifiutaConProblemi(4, piano.spiegazione)
-        case .googleTakeout: break
+        // Google Takeout e le copie di iCloud Foto (passo 8) sì; mista 2; vuota, sconosciuta o libreria di Foto 3
+        if !Pianificatore.siRiordina(piano.riconoscimento) {
+            return rifiutaConProblemi(piano.riconoscimento.tipo == .misto ? 2 : 3, piano.spiegazione)
         }
         guard piano.pronto, piano.conti.tornano else {
             return rifiutaConProblemi(1, "I conti del piano non tornano: qualche file non ha un destino. È un errore del programma.")
@@ -497,7 +508,8 @@ public enum SulPosto {
         let basta = spazio.basta == true
         var r = RapportoSulPosto(backup: backup.path, destinazione: dest.path, stato: .anteprima, codice: basta ? 0 : 5,
                                  spiegazione: "")
-        r.avvertenze = avvertenze
+        r.avvertenze = avvertenze(per: piano.riconoscimento.tipo)
+        r.ripristino = ContestoSulPosto.nomeRipristino(per: piano.riconoscimento.tipo)
         r.ripresa = ripresa
         r.daSpostare = daSpostare
         r.daEstrarre = daEstrarre
@@ -526,7 +538,7 @@ struct ZipDelPiano {
     let dimensione: UInt64
     /// I file del piano dentro lo zip (numeri), in ordine.
     var voci: [Int] = []
-    /// Si può togliere quando è svuotato (nome di Takeout, integro, tutti i file leggibili); altrimenti il motivo.
+    /// Si può togliere quando è svuotato (nome di una parte del backup, integro, tutti i file leggibili); altrimenti il motivo.
     var togliibile = false
     var motivoResta: String?
     /// Gli altri zip che contengono il file tenuto di un suo doppione.
@@ -553,6 +565,10 @@ struct ZipDelPiano {
             zipDi[v.n] = nome
         }
         let schede = Dictionary(inventario.archivi.map { ($0.nome, $0) }, uniquingKeysWith: { a, _ in a })
+        // uno zip si toglie solo se ha il nome di una parte del backup di questo tipo (gli altri sono documenti dell'utente)
+        let apple = piano.riconoscimento.tipo == .iCloudFoto
+        let eParte: (String) -> Bool = apple ? SequenzaParti.eNomeICloud : SequenzaParti.eNomeTakeout
+        let fonte = apple ? "da Apple (privacy.apple.com)" : "da Google"
         var risultato: [ZipDelPiano] = []
         for (nome, var z) in perNome.sorted(by: { $0.key < $1.key }) {
             let stato = lettura.zip[nome]
@@ -565,14 +581,14 @@ struct ZipDelPiano {
             }
             if z.tolto {
                 z.togliibile = true
-            } else if !SequenzaParti.eNomeTakeout(Percorsi.nome(nome)) {
-                z.motivoResta = "non ha il nome di una parte di Google Takeout (forse è un tuo documento): il suo contenuto è "
-                    + "nel risultato, lo zip resta dov'è"
+            } else if !eParte(Percorsi.nome(nome)) {
+                z.motivoResta = "non ha il nome di una parte " + (apple ? "di iCloud Foto («iCloud Photos Part 1 of 3.zip»)" : "di Google Takeout")
+                    + " (forse è un tuo documento): il suo contenuto è nel risultato, lo zip resta dov'è"
             } else if let s = schede[nome], s.stato != .integro {
                 z.motivoResta = s.stato == .troncato
                     ? "è incompleto (si è interrotto durante lo scaricamento): i file recuperati sono nel risultato, lo zip "
-                      + "resta. Scaricalo di nuovo da Google"
-                    : "non si legge: resta dov'è. Scaricalo di nuovo da Google"
+                      + "resta. Scaricalo di nuovo \(fonte)"
+                    : "non si legge: resta dov'è. Scaricalo di nuovo \(fonte)"
             } else if let s = schede[nome], s.vociCifrate > 0 || s.vociMetodoNonGestito > 0 {
                 z.motivoResta = "contiene file che non posso leggere (password o compressione sconosciuta): resta dov'è"
             } else if schede[nome] == nil {
@@ -975,7 +991,8 @@ final class LavoroSulPosto {
         }
         var r = RapportoSulPosto(backup: backup.path, destinazione: recinto.radice.path, stato: stato, codice: codice,
                                  spiegazione: spiegazione)
-        r.avvertenze = SulPosto.avvertenze
+        r.avvertenze = SulPosto.avvertenze(per: piano.riconoscimento.tipo)
+        r.ripristino = ContestoSulPosto.nomeRipristino(per: piano.riconoscimento.tipo)
         r.esecuzione = esecuzione
         r.consenso = true
         r.ripresa = ripresa

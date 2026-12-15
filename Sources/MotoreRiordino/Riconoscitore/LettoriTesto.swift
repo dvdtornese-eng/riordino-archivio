@@ -104,8 +104,25 @@ public enum LettoreCSV {
     /// Intestazioni possibili degli elenchi degli album e dei ricordi.
     public static let colonneAlbum: Set<String> = ["imgName", "imageName", "Images"]
 
-    /// Anno da una data di Apple come «Saturday June 4,2022 12:11 PM GMT».
+    /// Le colonne di «Photo Details.csv» per nome (nome → posizione), se l'intestazione ha esattamente le 8 colonne
+    /// di Apple, ognuna una volta sola, IN QUALUNQUE ORDINE: l'ordine visto è quello di `colonneDettagli`, ma non
+    /// ci si conta [DA VERIFICARE] (le righe si leggono sempre per nome di colonna). nil per ogni altra intestazione.
+    public static func colonneDiDettagli(_ intestazione: [String]) -> [String: Int]? {
+        let nomi = intestazione.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard nomi.count == colonneDettagli.count, Set(nomi) == Set(colonneDettagli) else { return nil }
+        var r: [String: Int] = [:]
+        for (i, n) in nomi.enumerated() { r[n] = i }
+        return r
+    }
+
+    /// «yes» nelle colonne favorite, hidden e deleted (visto: «yes»/«no»; per prudenza anche «true» e «1»).
+    public static func si(_ valore: String) -> Bool {
+        ["yes", "true", "1"].contains(valore.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
+    /// Anno da una data di Apple come «Saturday June 4,2022 12:11 PM GMT» (prima `DataApple`, poi l'anno dopo la virgola).
     public static func annoApple(_ s: String) -> Int? {
+        if let d = DataApple.leggi(s) { return d.giorno.anno }
         guard let virgola = s.firstIndex(of: ",") else { return nil }
         let dopo = s[s.index(after: virgola)...].drop(while: { $0 == " " })
         let cifre = dopo.prefix(while: { $0.isASCII && $0.isNumber })

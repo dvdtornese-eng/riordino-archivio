@@ -284,7 +284,7 @@ final class PianificatoreTests: XCTestCase {
     func testStessoPianoDueVolte() throws {
         let codifica = JSONEncoder()
         codifica.outputFormatting = [.sortedKeys]
-        for sotto in ["takeout", "takeout-estratto", "icloud", ""] {
+        for sotto in ["takeout", "takeout-estratto", "icloud", "icloud-estratto", "icloudpd", ""] {
             let uno = try codifica.encode(try piano(sotto))
             let due = try codifica.encode(try piano(sotto))
             XCTAssertEqual(uno, due, "«\(sotto)»: due piani diversi per lo stesso backup")
@@ -354,14 +354,25 @@ final class PianificatoreTests: XCTestCase {
         XCTAssertEqual(Pianificatore.codiceDiUscita(try piano()), 0)
     }
 
-    func testBackupNonGoogle() throws {
+    /// I backup che non hanno un piano: la libreria di Foto del Mac (codice 3, con il consiglio di esportarla),
+    /// le cartelle miste (codice 2), vuote o non riconosciute (codice 3). iCloud Foto ha il suo piano dal passo 8.
+    func testBackupSenzaPiano() throws {
+        let libreria = try CartellaProva()
+        try libreria.scrivi("Foto.photoslibrary/database/Photos.sqlite", Array("finta".utf8))
+        try libreria.scrivi("Foto.photoslibrary/originals/0/IMG_0001.HEIC", Array("foto".utf8))
+        let l = try Pianificatore.pianifica(cartella: libreria.url, opzioni: opzioni())
+        XCTAssertEqual(l.riconoscimento.tipo, .iCloudFoto)
+        XCTAssertEqual(l.riconoscimento.formaICloud, .libreriaFoto)
+        XCTAssertFalse(Pianificatore.siRiordina(l.riconoscimento))
+        XCTAssertFalse(l.pronto)
+        XCTAssertTrue(l.file.isEmpty)
+        XCTAssertEqual(Pianificatore.codiceDiUscita(l), 3)
+        XCTAssertTrue(Anteprima.testo(l).contains("esporta"))
+
         let icloud = try piano("icloud")
-        XCTAssertEqual(icloud.riconoscimento.tipo, .iCloudFoto)
-        XCTAssertFalse(icloud.pronto)
-        XCTAssertTrue(icloud.file.isEmpty)
-        XCTAssertEqual(icloud.conti.nelBackup.file, 16)
-        XCTAssertEqual(Pianificatore.codiceDiUscita(icloud), 4)
-        XCTAssertTrue(Anteprima.testo(icloud).contains("passo successivo"))
+        XCTAssertTrue(Pianificatore.siRiordina(icloud.riconoscimento))
+        XCTAssertTrue(icloud.pronto)
+        XCTAssertEqual(Pianificatore.codiceDiUscita(icloud), 0)
 
         let misto = try piano("")
         XCTAssertFalse(misto.pronto)
@@ -385,7 +396,7 @@ final class PianificatoreTests: XCTestCase {
         let primaDest = try ArchivioFintoTests.impronta(prova.url)
         XCTAssertGreaterThan(primaBackup.count, 70)
 
-        for sotto in ["takeout", "takeout-estratto", "icloud", ""] {
+        for sotto in ["takeout", "takeout-estratto", "icloud", "icloud-estratto", "icloudpd", ""] {
             for d in [destinazione, nuova, base.appendingPathComponent("takeout/dentro")] {
                 var o = opzioni()
                 o.destinazione = d

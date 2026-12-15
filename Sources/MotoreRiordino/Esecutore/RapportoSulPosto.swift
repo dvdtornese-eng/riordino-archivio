@@ -76,6 +76,9 @@ public struct RapportoSulPosto: Codable, Sendable {
     public var spiegazione: String
     /// Le avvertenze della spec § 9.3, da mostrare prima di cominciare.
     public var avvertenze: [String] = []
+    /// La cartella del backup dove tornerebbero, annullando, i file degli zip tolti («Takeout ripristinato» o
+    /// «iCloud ripristinato»); nil se il tipo di backup non si sa ancora.
+    public var ripristino: String?
     /// Vero se in questo giro la parola di consenso è stata scritta nel registro.
     public var consenso = false
     /// Vero se questo giro ha ripreso un riordino cominciato prima.
@@ -265,7 +268,8 @@ public enum TestoSulPosto {
                      + (r.righeIlleggibili > 0 ? " (\(r.righeIlleggibili) illeggibili, tagliate da un'interruzione)" : ""))
             if let m = r.rinomina { t.append("Nomi dati senza mai sovrascrivere (modo: \(m)).") }
             t.append("Per tornare a com'era prima: riordino annulla --destinazione «\(r.destinazione)». "
-                     + "Gli zip tolti non tornano zip: tornano i loro file, identici, in «Takeout ripristinato».")
+                     + "Gli zip tolti non tornano zip: tornano i loro file, identici, in "
+                     + "«\(r.ripristino ?? ContestoSulPosto.nomeRipristino)».")
         }
         return t.joined(separator: "\n") + "\n"
     }

@@ -37,6 +37,13 @@ public struct SequenzaParti: Codable, Sendable, Equatable {
     public static func eNomeTakeout(_ nome: String) -> Bool { cattura(schemaTakeout, nome) != nil }
     /// Il nome dello zip segue lo schema di iCloud (privacy.apple.com)?
     public static func eNomeICloud(_ nome: String) -> Bool { cattura(schemaICloud, nome) != nil }
+    /// Il nome di una cartella è quello di una parte di iCloud già estratta («iCloud Photos Part 2 of 3»)?
+    /// Serve al Pianificatore per riconoscere le parti anche quando gli zip sono stati aperti.
+    public static func eCartellaICloud(_ nome: String) -> Bool {
+        let schema = try! NSRegularExpression(pattern: #"^iCloud Photos Part [0-9]+ of [0-9]+(?: ?\([0-9]+\))?$"#,
+                                              options: [.caseInsensitive])
+        return cattura(schema, nome) != nil
+    }
 
     /// Raggruppa gli zip per esportazione e trova le parti mancanti o doppie.
     public static func trova(nomiZip: [String]) -> [SequenzaParti] {

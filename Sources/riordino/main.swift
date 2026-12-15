@@ -28,7 +28,10 @@
 // il suo contenuto è nel risultato e riletto, e solo con la parola di consenso registrata. Senza --consenso è
 // un'anteprima con le avvertenze e non tocca nulla (al terminale chiede la parola); con una parola diversa da
 // RIORDINA non tocca nulla ed esce con 1. «annulla» sulla stessa destinazione rimette nel backup i file spostati
-// e quelli degli zip tolti (in «Takeout ripristinato», come cartelle: gli zip tolti non tornano zip).
+// e quelli degli zip tolti (in «Takeout ripristinato», o «iCloud ripristinato» per una copia di iCloud Foto, come
+// cartelle: gli zip tolti non tornano zip).
+// Dal passo 8 tutti i comandi valgono anche per le copie di iCloud Foto (privacy.apple.com, icloudpd, esportazione
+// dall'app Foto): stesse fasi, stesso registro, stessa verifica, stesso annullamento.
 //
 // Codici di uscita (gli stessi per tutti i comandi, dove hanno senso):
 //   0  tutto bene: backup riconosciuto (analizza); piano pronto (anteprima); copia finita e verificata (copia);
@@ -42,8 +45,9 @@
 //      un altro disco (lì si usa copia), su un disco di rete o di iCloud, non vuota, con il risultato di un altro
 //      riordino; spazio libero che non si sa leggere; un altro risultato del programma dentro il backup.
 //   2  cartella mista Google + Apple (rifiutata)
-//   3  cartella vuota o backup non riconosciuto
-//   4  anteprima, copia e sulposto: copia di iCloud Foto, riconosciuta ma non ancora riordinabile (passo 8)
+//   3  cartella vuota o backup non riconosciuto; per anteprima, copia e sulposto anche la libreria di Foto del Mac
+//      (.photoslibrary), che questa versione non apre
+//   (4 non si usa più: era «iCloud Foto non ancora riordinabile», fino al passo 8)
 //   5  anteprima e copia: lo spazio libero sulla destinazione non basta (1 vince su 5); per copia anche
 //      disco pieno durante il lavoro (si riprende rilanciando). sulposto: lo spazio per svuotare lo zip più
 //      grande (più il margine) non c'è, detto PRIMA di cominciare; o disco pieno durante il lavoro
@@ -100,12 +104,13 @@ si verifica. Uno zip svuotato e verificato si toglie (definitivo) solo con il co
 scrivere la parola). Serve lo spazio per lo zip più grande, non per tutto il backup: se non c'è,
 lo dico prima di cominciare. Per un disco diverso da quello del backup si usa copia.
 «riordino annulla --destinazione <cartella>/Riordinato --si» rimette i file nel backup: gli zip
-tolti non tornano zip, i loro file tornano identici in <cartella>/Takeout ripristinato.
+tolti non tornano zip, i loro file tornano identici in <cartella>/Takeout ripristinato
+(per una copia di iCloud Foto in <cartella>/iCloud ripristinato).
 
 Codici di uscita: 0 tutto bene, 1 errore (anche parola di consenso sbagliata), 2 cartella mista
-Google + Apple, 3 cartella vuota o non riconosciuta, 4 iCloud Foto non ancora riordinabile,
-5 spazio insufficiente, 6 fermata per prova, 7 finito con file da controllare (o, sul posto, con
-qualche zip che resta) / annullamento con file rimasti.
+Google + Apple, 3 cartella vuota o non riconosciuta (anche la libreria di Foto del Mac, che non
+apro: esporta le foto dall'app Foto), 5 spazio insufficiente, 6 fermata per prova, 7 finito con
+file da controllare (o, sul posto, con qualche zip che resta) / annullamento con file rimasti.
 
 analizza, anteprima, copia e sulposto senza --consenso non scrivono, spostano o cancellano nulla
 nel backup; analizza, anteprima e annulla senza --si non scrivono nemmeno nella destinazione.

@@ -217,9 +217,9 @@ struct Lavoro {
             case "csv":
                 guard let b = primiByte[k], let intestazione = LettoreCSV.righe(b).first else { break }
                 let cartella = componenti.dropLast().last
-                if intestazione == LettoreCSV.colonneDettagli { i.photoDetails += 1 }
-                else if cartella == "Albums", let c = intestazione.first, LettoreCSV.colonneAlbum.contains(c) { i.csvAlbum += 1 }
-                else if cartella == "Memories", let c = intestazione.first, LettoreCSV.colonneAlbum.contains(c) { i.csvRicordi += 1 }
+                if LettoreCSV.colonneDiDettagli(intestazione) != nil { i.photoDetails += 1 }
+                else if cartella == NomiApple.album, let c = intestazione.first, LettoreCSV.colonneAlbum.contains(c) { i.csvAlbum += 1 }
+                else if cartella == NomiApple.ricordi, let c = intestazione.first, LettoreCSV.colonneAlbum.contains(c) { i.csvRicordi += 1 }
             case "aae":
                 if let b = primiByte[k], String(decoding: b, as: UTF8.self).contains("adjustmentFormatIdentifier") { i.aaeApple += 1 }
             case "xmp":
@@ -480,23 +480,26 @@ struct Lavoro {
             let righe = LettoreCSV.righe(b)
             guard let intestazione = righe.first else { continue }
             let cartella = Percorsi.componenti(e.percorsoNFC).dropLast().last
-            if e.nome == "Photo Details.csv" || intestazione == LettoreCSV.colonneDettagli {
+            let colonne = LettoreCSV.colonneDiDettagli(intestazione)
+            if e.nome.hasPrefix("Photo Details") || colonne != nil {
                 r.fileDettagli += 1
-                guard intestazione == LettoreCSV.colonneDettagli else { continue }
+                // le righe si leggono per nome di colonna: l'ordine delle colonne può cambiare
+                guard let c = colonne else { continue }
                 r.fileDettagliConColonneGiuste += 1
-                for riga in righe.dropFirst() where riga.count == 8 {
+                for riga in righe.dropFirst() where riga.count == intestazione.count {
                     r.righeDettagli += 1
-                    righePerGruppo[Gruppo(archivio: e.archivio, cartella: e.cartella), default: []].append(Percorsi.nfc(riga[0]))
-                    if riga[2].lowercased() == "yes" { r.preferite += 1 }
-                    if riga[3].lowercased() == "yes" { r.nascoste += 1 }
-                    if riga[4].lowercased() == "yes" { r.eliminate += 1 }
-                    if let a = LettoreCSV.annoApple(riga[5]) { anni.append(a) }
+                    let nome = Percorsi.nfc(riga[c["imgName"]!].trimmingCharacters(in: .whitespaces))
+                    righePerGruppo[Gruppo(archivio: e.archivio, cartella: e.cartella), default: []].append(nome)
+                    if LettoreCSV.si(riga[c["favorite"]!]) { r.preferite += 1 }
+                    if LettoreCSV.si(riga[c["hidden"]!]) { r.nascoste += 1 }
+                    if LettoreCSV.si(riga[c["deleted"]!]) { r.eliminate += 1 }
+                    if let a = LettoreCSV.annoApple(riga[c["originalCreationDate"]!]) { anni.append(a) }
                 }
             } else if let c = intestazione.first, LettoreCSV.colonneAlbum.contains(c) {
-                if cartella == "Albums" {
+                if cartella == NomiApple.album {
                     r.album += 1
                     r.vociAlbum += righe.count - 1
-                } else if cartella == "Memories" {
+                } else if cartella == NomiApple.ricordi {
                     r.ricordi += 1
                 }
             }
@@ -679,11 +682,13 @@ struct Lavoro {
         if let i = icloud {
             if i.fileDettagli > i.fileDettagliConColonneGiuste {
                 aggiungi(.avviso, "csv-colonne", i.fileDettagli - i.fileDettagliConColonneGiuste,
-                         "Un elenco «Photo Details.csv» non ha le 8 colonne attese: non lo uso per le date.")
+                         "Un elenco «Photo Details.csv» non ha le 8 colonne attese: non lo uso per le date "
+                         + "(lo conservo comunque in Foto/.metadati).")
             }
             if let s = i.senzaRiga, s > 0 {
                 aggiungi(.info, "foto-senza-riga", s,
-                         "\(Testo.conta(s, "foto o video non è", "foto o video non sono")) in «Photo Details.csv»: per la data userò i dati dentro il file.")
+                         "\(Testo.conta(s, "foto o video non è", "foto o video non sono")) in «Photo Details.csv»: per la data userò "
+                         + "le cartelle anno/mese/giorno o il nome del file; senza nessuna data va in «Senza data».")
             }
             if let s = i.righeSenzaFile, s > 0 {
                 aggiungi(.info, "righe-senza-file", s,

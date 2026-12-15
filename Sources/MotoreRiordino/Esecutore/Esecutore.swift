@@ -154,11 +154,9 @@ public enum Esecutore {
         }
 
         // 1. il backup si può riordinare?
-        switch piano.riconoscimento.tipo {
-        case .misto: return rifiuta(2, piano.spiegazione)
-        case .sconosciuto, .vuoto: return rifiuta(3, piano.spiegazione)
-        case .iCloudFoto: return rifiuta(4, piano.spiegazione)
-        case .googleTakeout: break
+        // Google Takeout e le copie di iCloud Foto (passo 8) sì; mista 2; vuota, sconosciuta o libreria di Foto 3
+        if !Pianificatore.siRiordina(piano.riconoscimento) {
+            return rifiuta(piano.riconoscimento.tipo == .misto ? 2 : 3, piano.spiegazione)
         }
         guard piano.pronto, piano.conti.tornano else {
             return rifiuta(1, "I conti del piano non tornano: qualche file non ha un destino. È un errore del programma.")

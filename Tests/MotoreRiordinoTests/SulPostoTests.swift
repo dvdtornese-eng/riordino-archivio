@@ -627,13 +627,16 @@ final class SulPostoTests: XCTestCase {
         var o = opzioni(b)
         o.piano.destinazione = nil
         XCTAssertEqual(try riordina(b, o).codice, 1)
-        // un backup che non è di Google Takeout: 3, nulla toccato
-        let (c2, vuota) = try copia("icloud")
-        let r = try riordina(vuota)
+        // una libreria di Foto del Mac non si riordina: 3, nulla toccato (iCloud Foto sul posto: ICloudTests)
+        let c2 = try CartellaProva()
+        try c2.scrivi("backup/Foto.photoslibrary/database/Photos.sqlite", Array("finta".utf8))
+        let libreria = c2.url.appendingPathComponent("backup")
+        let primaLibreria = try Self.fotografia(libreria, fuori: "")
+        let r = try riordina(libreria)
         XCTAssertEqual(r.stato, .rifiutato)
-        XCTAssertEqual(r.codice, 4)
-        XCTAssertFalse(Self.esiste(vuota.appendingPathComponent("Riordinato")))
-        withExtendedLifetime(c2) {}
+        XCTAssertEqual(r.codice, 3)
+        XCTAssertFalse(Self.esiste(libreria.appendingPathComponent("Riordinato")))
+        XCTAssertEqual(try Self.fotografia(libreria, fuori: ""), primaLibreria)
     }
 
     // MARK: - il Recinto sul posto

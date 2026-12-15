@@ -609,7 +609,10 @@ final class EsecutoreTests: XCTestCase {
 
     func testBackupNonRiordinabili() throws {
         let c = try CartellaProva()
-        XCTAssertEqual(try copia("icloud", opzioni(c.url.appendingPathComponent("a"))).codice, 4)
+        // la libreria di Foto del Mac non si apre: codice 3 e nessun file scritto
+        let libreria = try CartellaProva()
+        try libreria.scrivi("Foto.photoslibrary/database/Photos.sqlite", Array("finta".utf8))
+        XCTAssertEqual(try Esecutore.copia(cartella: libreria.url, opzioni: opzioni(c.url.appendingPathComponent("a"))).codice, 3)
         XCTAssertEqual(try copia("", opzioni(c.url.appendingPathComponent("b"))).codice, 2)   // Google + Apple insieme
         let vuota = try CartellaProva()
         let r = try Esecutore.copia(cartella: vuota.url, opzioni: opzioni(c.url.appendingPathComponent("c")))

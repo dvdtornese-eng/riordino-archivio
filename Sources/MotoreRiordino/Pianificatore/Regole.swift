@@ -58,6 +58,10 @@ public struct OpzioniPiano: Sendable {
     public var destinazione: URL?
     public var regoleContesto: [RegolaContesto] = RegolaContesto.predefinite
     public var analisi = OpzioniAnalisi()
+    /// Solo per i conti dello spazio (passo 3): non si leggono i contenuti per cercare i doppioni, così il calcolo
+    /// resta veloce anche con decine di GB. Lo spazio stimato è più alto del vero (i doppioni contano due volte):
+    /// il piano finale, quello che si esegue, cerca i doppioni come sempre.
+    public var soloStima = false
 
     public init() {}
 }

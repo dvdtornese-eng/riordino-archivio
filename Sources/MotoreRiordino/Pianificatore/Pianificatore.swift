@@ -145,9 +145,9 @@ struct Pianificazione {
             let servizi = lavoro.serviziGoogle()
             let foto = servizi.foto.map { lavoro.classificaFoto(indici: servizi.perServizio[$0]!) }
             proponi(servizi: servizi, foto: foto)
-            cercaDoppioniPerContenuto()
+            if !opzioni.soloStima { cercaDoppioniPerContenuto() }   // legge i contenuti: non nei conti veloci
             collocaMetadati()
-            cercaDoppioniNelloStessoPosto()
+            if !opzioni.soloStima { cercaDoppioniNelloStessoPosto() }
             // file che nasceranno nei passi successivi: i loro nomi si tengono liberi
             produrre = servizi.posta == nil ? daProdurre(posta: nil)
                 : daProdurre(posta: analisi.google?.posta ?? RiepilogoPosta(cartella: servizi.posta!))
@@ -155,9 +155,9 @@ struct Pianificazione {
         } else {
             // iCloud Foto (procedura A, PianificatoreICloud.swift)
             proponiICloud()
-            cercaDoppioniPerContenuto()
+            if !opzioni.soloStima { cercaDoppioniPerContenuto() }   // legge i contenuti: non nei conti veloci
             collocaMetadatiICloud()
-            cercaDoppioniNelloStessoPosto()
+            if !opzioni.soloStima { cercaDoppioniNelloStessoPosto() }
             produrre = daProdurre(posta: nil)
         }
         // viste richieste (album, documenti, contesto, posto dei doppioni)

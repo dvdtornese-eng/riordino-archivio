@@ -14,11 +14,14 @@ public enum Servizi {
     /// Passo 3: i conti dei due modi. Copia nuova con la cartella proposta accanto al backup (se c'è), sul posto con
     /// la cartella «Riordinato» dentro il backup, SENZA consenso (anteprima: non si tocca nulla).
     public static func conti(backup: URL, opzioni: OpzioniPiano = OpzioniPiano()) throws -> ContiModi {
+        // Solo stima: niente lettura dei contenuti per i doppioni, altrimenti il Mac resta fermo per ore con 80 GB.
         var copia = opzioni
         copia.destinazione = Proposte.copiaNuova(backup: backup)
+        copia.soloStima = true
         let piano = try Pianificatore.pianifica(cartella: backup, opzioni: copia)
         var sulPosto = OpzioniSulPosto(piano: opzioni)
         sulPosto.piano.destinazione = Proposte.sulPosto(backup: backup)
+        sulPosto.piano.soloStima = true
         sulPosto.consenso = nil
         let anteprima = try SulPosto.riordina(cartella: backup, opzioni: sulPosto)
         return ContiModi(pianoCopia: piano, sulPosto: anteprima)
@@ -28,10 +31,7 @@ public enum Servizi {
     /// (sul posto la cartella è sempre quella: l'albero è lo stesso).
     public static func pianoFinale(stato: StatoGuida, opzioni: OpzioniPiano = OpzioniPiano()) throws -> Piano? {
         guard let backup = stato.backup, let destinazione = stato.destinazione else { return nil }
-        if let c = stato.conti {
-            if stato.modo == .sulPosto { return c.pianoCopia }
-            if let d = c.pianoCopia.opzioniDestinazione, d == destinazione.standardizedFileURL.path { return c.pianoCopia }
-        }
+        // Il piano dei conti (passo 3) è «solo stima» e non si riusa: qui si rifà il piano vero, con i doppioni.
         var o = opzioni
         o.destinazione = destinazione
         return try Pianificatore.pianifica(cartella: backup, opzioni: o)

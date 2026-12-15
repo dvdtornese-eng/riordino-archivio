@@ -39,6 +39,21 @@ final class SequenzaPartiTests: XCTestCase {
         XCTAssertTrue(SequenzaParti.eNomeICloud("icloud photos part 2 of 3 (1).zip"))
         XCTAssertFalse(SequenzaParti.eNomeTakeout("takeout.zip"))
     }
+
+    /// Lo zip 003 è solo su iCloud Drive (segnaposto «.nome.zip.icloud»): la parte c'è, quindi non si dice «manca».
+    func testZipSoloSuICloudContanoComePresenti() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("segnaposto-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for nome in ["takeout-20261201T101500Z-001.zip", "takeout-20261201T101500Z-002.zip",
+                     ".takeout-20261201T101500Z-003.zip.icloud"] {
+            FileManager.default.createFile(atPath: dir.appendingPathComponent(nome).path, contents: Data())
+        }
+        let inventario = try Inventario.crea(cartella: dir)
+        XCTAssertEqual(inventario.zipSegnaposto, ["takeout-20261201T101500Z-003.zip"])
+        XCTAssertEqual(inventario.parti.count, 1)
+        XCTAssertEqual(inventario.parti[0].mancanti, [])
+    }
 }
 
 final class AbbinatoreTests: XCTestCase {

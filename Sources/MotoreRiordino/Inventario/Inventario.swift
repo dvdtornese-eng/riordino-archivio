@@ -96,6 +96,9 @@ public struct Inventario: Sendable {
     public var ignorati: [String] = []
     /// Segnaposto di iCloud Drive (file «solo online», non scaricati sul disco).
     public var segnapostoICloud: [String] = []
+    /// Nomi degli zip che esistono solo su iCloud Drive (segnaposto «.nome.zip.icloud»). Non sono sul disco, ma
+    /// l'esportazione c'è: contano come parti presenti, altrimenti il programma dice «manca la parte» per errore.
+    public var zipSegnaposto: [String] = []
     /// Librerie di Foto (.photoslibrary) trovate: non si aprono nella versione 1.
     public var librerieFoto: [String] = []
     public var parti: [SequenzaParti] = []
@@ -153,6 +156,9 @@ public struct Inventario: Sendable {
             }
             if nome.hasPrefix("."), nome.lowercased().hasSuffix(".icloud") {
                 inv.segnapostoICloud.append(relativo)
+                // «.takeout-…-018.zip.icloud» è lo zip 018 non ancora scaricato: la parte c'è
+                let vero = String(nome.dropFirst().dropLast(".icloud".count))
+                if Percorsi.estensione(vero) == "zip" { inv.zipSegnaposto.append(vero) }
                 continue
             }
             let dimensione = (attributi[.size] as? NSNumber)?.uint64Value ?? 0
@@ -172,7 +178,8 @@ public struct Inventario: Sendable {
         for (relativo, dimensione) in zip.sorted(by: { $0.0 < $1.0 }) {
             inv.aggiungiArchivio(relativo: relativo, dimensione: dimensione)
         }
-        inv.parti = SequenzaParti.trova(nomiZip: inv.archivi.map { Percorsi.nome($0.nome) })
+        // le parti da contare: gli zip sul disco e quelli solo su iCloud Drive (segnaposto)
+        inv.parti = SequenzaParti.trova(nomiZip: inv.archivi.map { Percorsi.nome($0.nome) } + inv.zipSegnaposto.map { Percorsi.nome($0) })
         inv.contaPercorsiDoppi()
         return inv
     }

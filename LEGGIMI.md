@@ -1,4 +1,4 @@
-# Riordino Backup — passi 1, 2, 3, 5, 6, 7 e 8: l'analisi, l'anteprima, la copia nuova, l'annullamento, il riordino sul posto, la posta e iCloud Foto
+# Riordino Backup — passi 1, 2, 3, 5, 6, 7, 8 e 9 (parte A): l'analisi, l'anteprima, la copia nuova, l'annullamento, il riordino sul posto, la posta, iCloud Foto e il programma per il Mac
 
 Riordino Backup aiuterà a mettere in ordine un backup di **Google Takeout** o una copia di **iCloud Foto**.
 La spec è `analisi-sito/riordino-backup/SPEC-riordino-backup.md` (cartella del progetto). Qui ci sono il **passo 1**
@@ -10,12 +10,14 @@ backup, sullo stesso disco, spostando i file e svuotando gli zip, solo con la pa
 annullamento) e il **passo 7** (la posta: dalla casella di Gmail, che resta intatta, un indice dei messaggi da
 aprire con Excel o Numbers e gli allegati estratti) e il **passo 8** (iCloud Foto: le copie scaricate da
 privacy.apple.com, le cartelle di icloudpd e le esportazioni dall'app Foto passano dalle stesse fasi di Google
-Takeout: piano, copia nuova o sul posto, verifica, annullamento). Analisi e anteprima sono **solo lettura**. Anche la copia nuova e il suo annullamento, per il backup,
+Takeout: piano, copia nuova o sul posto, verifica, annullamento) e la **parte A del passo 9** (il programma per il Mac,
+«Riordino Backup.app», con una finestra sola che guida in 7 passi, e il DMG da scaricare; la pagina sul sito è la
+parte B). Analisi e anteprima sono **solo lettura**. Anche la copia nuova e il suo annullamento, per il backup,
 sono solo lettura: nessun file del backup viene mai scritto, spostato, rinominato o cancellato; si scrive e si toglie
 **solo dentro la destinazione**. Solo il riordino sul posto cambia il backup, e solo dopo la parola `RIORDINA`.
 
 I numeri dei passi in questo file: 1 analisi, 2 piano e anteprima, 3 copia nuova, 5 annullamento, 6 sul posto,
-7 posta, 8 iCloud Foto. Nell'ordine di lavoro della spec (§ 18) la copia nuova è il punto (4), l'annullamento il (5),
+7 posta, 8 iCloud Foto, 9 programma per il Mac. Nell'ordine di lavoro della spec (§ 18) la copia nuova è il punto (4), l'annullamento il (5),
 il sul posto il (6), la posta il (7) e iCloud Foto (procedura A) l'(8);
 fra parentesi, più sotto, i numeri della spec.
 
@@ -648,6 +650,83 @@ consenso e il suo annullamento, uno zip senza il nome di una parte che resta) e,
 `prove/prova-icloud.py`, che controlla dal comando con Python (`zipfile`, `hashlib`) ogni file scritto, la copia
 interrotta e ripresa, il sul posto, l'annullamento e l'archivio finto identico.
 
+## Passo 9, parte A: il programma per il Mac
+
+Il programma per il Mac è un'app SwiftUI (macOS 13 o più recente, Apple Silicon e Intel) con **una finestra sola** che
+porta per mano in 7 passi. Usa lo stesso motore del comando `riordino`: nessuna regola è scritta due volte.
+
+1. **Benvenuto**: si sceglie che cosa riordinare, Google Takeout **oppure** iCloud Foto (mai insieme).
+2. **La cartella del backup** (con la finestra di scelta del Mac) e la scheda «Cosa c'è nel tuo backup». Se la
+   cartella è dell'altro tipo il programma lo dice e propone di passare all'altra procedura; una cartella mista non va.
+3. **Come riordinare**: «Copia nuova» (consigliata, scelta all'inizio: il backup non si tocca) oppure «Sul posto»
+   (dentro il backup, sullo stesso disco). Per ognuna lo spazio che serve. Per il sul posto le avvertenze, sempre
+   visibili, e la parola `RIORDINA` da scrivere (maiuscola, esatta): senza, non si va avanti.
+4. **Dove**: per la copia nuova la proposta è una cartella accanto al backup («<nome> riordinato»), si può sceglierne
+   un'altra (se è vuota si usa così, altrimenti si crea dentro una cartella nuova); per il sul posto la cartella è
+   fissa, `<backup>/Riordinato`.
+5. **Anteprima**: l'albero di quello che verrà (due livelli, apribili) e i conti; i problemi che fermano il lavoro.
+6. **Lavoro**: barra con file e byte («1.234 di 5.678 file · 1,2 GB di 4,5 GB»), la fase in parole, **Pausa** e
+   **Riprendi**. Il lavoro gira su un filo a parte: la finestra non si blocca. Mentre lavora il Mac non va in stop.
+7. **Fine**: i conti prima e dopo (file e GB), i file «da controllare» con il motivo, e i pulsanti «Apri la cartella»,
+   «Apri il rapporto» e «Annulla tutto». «Annulla tutto» prima mostra cosa farebbe (l'anteprima dell'Annullatore) e
+   chiede conferma; poi toglie la copia (o, sul posto, rimette ogni file nel backup).
+
+**Nessun pulsante cancella il backup.** Il programma chiama solo le funzioni del motore che già lo garantiscono
+(Recinto, RimozioneControllata), con le stesse prove.
+
+La pausa (aggiunta al motore in questo passo): `RichiestaPausa` è un interruttore che l'Esecutore, il riordino sul
+posto e l'Annullatore guardano **fra un file e l'altro** (mai a metà di un file, mai mentre si toglie uno zip già
+verificato). Quando lo trovano acceso si fermano con `PausaRichiesta`; per riprendere si rilancia lo stesso lavoro, e il
+registro sa già cosa è fatto. `Avanzamento` dice anche la fase (file, viste, posta, verifica). Se si chiude il
+programma durante il lavoro, il lavoro va in pausa (al massimo 10 secondi di attesa) e alla riapertura il programma
+propone di riprenderlo; un riordino sul posto ripreso chiede di nuovo la parola.
+
+Il codice è diviso in due:
+
+- `Sources/GuidaRiordino/` — la logica della guida, **senza interfaccia** (solo Foundation), così si prova anche su
+  Linux: i passi e quando si può andare avanti, la parola di consenso, le proposte di destinazione, il lavoro sul filo
+  di fondo con pausa e ripresa, i testi dell'avanzamento, la scheda, l'albero, i conti finali, l'anteprima di «Annulla
+  tutto», il ricordo di un lavoro a metà. Prove in `Tests/GuidaRiordinoTests/` (dall'inizio alla fine sull'archivio
+  finto: copia nuova e sul posto, pausa e ripresa, «Annulla tutto», rifiuti ed errori).
+- `Sources/RiordinoBackupApp/` — le schermate SwiftUI. Il bersaglio esiste **solo sul Mac** (`#if os(macOS)` in
+  `Package.swift`): su Linux il pacchetto non lo vede e le prove del motore restano come prima.
+
+Due comandi nascosti servono alle prove automatiche del DMG: `--verifica-motore <backup> <destinazione>` (una copia
+nuova completa con il motore dentro l'app, codice 0 se i conti tornano) e `--istantanee <cartella> <backup>` (apre la
+finestra fuori dallo schermo, percorre i 7 passi su una copia del backup, copia nuova e sul posto, pausa, «Annulla
+tutto», e salva ogni passo in PNG chiaro e scuro). `--versione` stampa la versione.
+
+### Il pacchetto e il DMG
+
+```bash
+cd app-sorgenti/riordino-backup
+bash scripts/crea-app.sh     # dist/Riordino Backup.app: universale (arm64 + x86_64), icona disegnata, firma ad hoc
+bash scripts/crea-dmg.sh     # dist/Riordino-Backup-macOS.dmg e dist/versione.json
+```
+
+- `crea-app.sh` compila per le due architetture e le unisce con `lipo`, disegna l'icona con `scripts/disegna.swift`
+  (niente scaricato da internet), scrive `Info.plist` (versione da `VERSIONE`, numero di build da `GITHUB_RUN_NUMBER`,
+  macOS minimo 13.0) e firma **ad hoc** (`codesign -s -`): Davide non è sviluppatore Apple registrato, quindi il Mac
+  chiede di autorizzare l'apertura la prima volta.
+- `crea-dmg.sh` mette nel DMG l'app, il collegamento «Applicazioni», la guida «Come aprirlo la prima volta.html»
+  (Impostazioni di Sistema → Privacy e sicurezza → Apri comunque), `LEGGIMI.txt` e uno sfondo disegnato; prova a
+  disporre le icone con il Finder (se non riesce, il DMG va bene lo stesso e `versione.json` lo dice in
+  `finestra_disposta`), comprime e controlla con `hdiutil verify`. `versione.json` ha la stessa forma di quello di
+  GPU Monitor (file, versione, byte, sha256, macOS minimo, architetture).
+
+I lavori di GitHub:
+
+- `.github/workflows/riordino-backup.yml` (come prima): il motore e la guida su Linux a ogni modifica; sul Mac solo
+  a mano (`mac=true`), e lì compila anche l'app.
+- `.github/workflows/riordino-backup-dmg.yml`: sulle PR che toccano l'app, la guida, gli script o `Package.swift`
+  (o a mano), su un Mac di GitHub: prove della guida, app e DMG, poi controlla firma ad hoc, architetture, icona,
+  macOS minimo, il DMG montato (collegamento, guida, sfondo), che il motore dentro l'app faccia una copia completa
+  lasciando l'archivio finto identico, e le istantanee dei 7 passi. Il DMG e le istantanee restano come artefatti.
+- `.github/workflows/riordino-backup-pubblica.yml`: su `main`, **solo quando esiste la pagina**
+  `server/_privato/app/riordino-backup/index.html` (parte B), costruisce il DMG e lo mette in
+  `server/_privato/app/riordino-backup/scarica/` con `versione.json`, poi fa partire la pubblicazione del sito. Finché
+  la pagina non c'è, si ferma con un avviso e non pubblica niente.
+
 ## Codici di uscita
 
 | Codice | `analizza` | `anteprima` | `copia` | `annulla` |
@@ -790,8 +869,14 @@ Sources/MotoreRiordino/
                                (con OrdineZip) e RapportoSulPosto; LavoroPosta (indice e allegati della posta)
   Annullatore/                 l'annullamento: Annullatore, AnnullaSulPosto (annullamento del riordino sul posto)
                                e RapportoAnnullamento (rapporto in JSON e parole)
+  Esecutore/Pausa.swift        la pausa fra un file e l'altro (RichiestaPausa, PausaRichiesta)
 Sources/riordino/              il comando `riordino` (analizza, anteprima, copia, sulposto, annulla)
+Sources/GuidaRiordino/         la guida del programma per il Mac senza interfaccia (si prova anche su Linux)
+Sources/RiordinoBackupApp/     le schermate SwiftUI (solo sul Mac)
 Tests/MotoreRiordinoTests/     prove (XCTest)
+Tests/GuidaRiordinoTests/      prove della guida, dall'inizio alla fine sull'archivio finto
+scripts/                       crea-app.sh, crea-dmg.sh, disegna.swift (icona e sfondo), dmg/ (guida e LEGGIMI del DMG)
+VERSIONE                       la versione del programma per il Mac
 prove/crea-archivio-finto.py   l'archivio finto (solo libreria standard di Python)
 prove/controlla-posta.py       controllo indipendente della posta di una copia (CI)
 prove/crea-mbox-grande.py      una casella finta grande, scritta a pezzi; prove/prova-mbox-grande.py la copia e misura
@@ -804,19 +889,24 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
 ## Cosa manca (passi successivi della spec, § 18)
 
 1. Della copia nuova mancano ancora: `RAPPORTO.html` nella radice del risultato e l'accettazione dell'utente (§ 12),
-   i pulsanti «Riprova questi» e «Pausa» dell'interfaccia (§ 10). I file sciolti si copiano sempre, anche quando il backup è già estratto sullo stesso volume APFS e
+   il pulsante «Riprova questi» dell'interfaccia (§ 10; la «Pausa» c'è dal passo 9). I file sciolti si copiano sempre, anche quando il backup è già estratto sullo stesso volume APFS e
    si potrebbero clonare (`spazio.necessarioConCloni` del piano lo prevede): da fare con le prove su un Mac vero.
-2. Del riordino sul posto (6) mancano: le schermate (le avvertenze, la parola da scrivere, il pulsante «Annulla» e
-   la sua conferma), il riordino sul posto di una cartella in iCloud Drive (oggi rifiutato) e le prove su dischi
-   veri (vedi sotto). I doppioni sciolti e le cartelle vecchie vuote restano nel backup: toglierli sarebbe un passo
+2. Del riordino sul posto (6) mancano: il riordino sul posto di una cartella in iCloud Drive (oggi rifiutato) e le
+   prove su dischi veri (vedi sotto). Le schermate (avvertenze, parola, «Annulla tutto» con conferma) ci sono dal
+   passo 9. I doppioni sciolti e le cartelle vecchie vuote restano nel backup: toglierli sarebbe un passo
    in più, con il suo consenso.
-3. Della posta (7) mancano: le schermate (con il passo 9) e la prova su una casella vera da decine di GB, su un
-   disco esterno (vedi «Per il passo 7» più sotto).
+3. Della posta (7) manca la prova su una casella vera da decine di GB, su un disco esterno (vedi «Per il passo 7»
+   più sotto).
 4. Di iCloud Foto (8) mancano: le altre forme della spec § 6.2, cioè gli zip scaricati da iCloud.com (senza CSV, al
    massimo 1000 elementi per zip) e la cartella generica «foto e video senza metadati Apple», che oggi non si
    riconoscono (codice 3); la libreria `.photoslibrary` (§ 16); la schermata «Non è giusto? Scegli tu il tipo»; la
    prova su un export vero di privacy.apple.com (vedi «Per il passo 8» più sotto).
-5. Distribuzione sul Mac e pagina sul sito (9). Ora **non** c'è nessuna pagina e nessun nodo della mappa.
+5. Pagina sul sito (9, parte B): la pagina `server/_privato/app/riordino-backup/index.html` con il pulsante per
+   scaricare e la guida «Apri comunque», le due righe esatte in `FILE_APP_CARTELLA_CONSENTITI` di `server/gate.php`
+   (`riordino-backup/scarica/Riordino-Backup-macOS.dmg` e `riordino-backup/scarica/versione.json`), il nodo in
+   `server/_privato/mappa/nodi.json`, la voce in `apps/apps.json` (telefono `no`, tablet `no`, desktop `completo`) e
+   MailVault archiviata. Ora **non** c'è nessuna pagina e nessun nodo della mappa: il programma per il Mac non entra
+   nel sito finché la parte B non c'è.
 6. Da aggiungere al Pianificatore: la **data dentro il file** (EXIF/QuickTime), che per la spec
    viene prima del JSON; oggi le foto senza JSON e senza data nel nome finiscono in `Senza data` anche se la data ce
    l'hanno dentro. La scelta delle opzioni (schema, parole per contesto) dall'interfaccia.
@@ -939,3 +1029,22 @@ Per il passo 8 (iCloud Foto):
   prima parte; `iCloud ripristinato` per l'annullamento sul posto; il risultato di iCloud con la stessa struttura
   `Foto/…` di Takeout, in una sua destinazione; l'esportazione dall'app Foto riordinata con le stesse regole (senza
   CSV: data dal nome o `Senza data`).
+
+Per il passo 9 (il programma per il Mac):
+
+- **Nessuna persona ha ancora usato la finestra.** Le schermate sono state viste solo nelle istantanee del Mac di
+  GitHub (PNG chiaro e scuro): da provare a mano, anche con VoiceOver, la tastiera (Invio = avanti, Esc = indietro) e
+  il contrasto alto.
+- L'apertura la prima volta su macOS 13, 14 e 15 con la firma ad hoc: il percorso «Privacy e sicurezza → Apri
+  comunque» (su macOS 15 il clic destro → Apri non basta più) e i testi della guida nel DMG.
+- Le domande del Mac sui permessi (dischi esterni, cartelle Documenti e Scrivania, volumi di rete): il programma non
+  chiede niente da solo, apre solo quello che l'utente sceglie nella finestra di scelta.
+- La disposizione delle icone nel DMG: sul Mac di GitHub il Finder potrebbe non rispondere (il DMG va bene lo stesso,
+  ma senza sfondo e posizioni).
+- I tempi su un backup vero: il piano si prepara fino a tre volte (conti al passo 3, anteprima al passo 5, piano
+  finale se la destinazione cambia); su decine di migliaia di file potrebbe volerci un po' a ogni passo.
+- Un «Annulla tutto» interrotto da un arresto del Mac non viene riproposto alla riapertura (si riprende con il comando
+  `riordino annulla --si`).
+- [PROPOSTA] da confermare con Davide: la parola `RIORDINA` chiesta al passo 3 e di nuovo per riprendere dopo la
+  riapertura; la cartella della copia nuova accanto al backup con il nome «<nome> riordinato»; il collegamento nel DMG
+  chiamato «Applicazioni»; l'icona e lo sfondo disegnati dal programma; la versione 0.1.0.

@@ -47,6 +47,10 @@ public struct OpzioniSulPosto: Sendable {
     public var interruzione: Interruzione?
     /// Solo per le prove: ferma il giro durante i file della posta (passo 7).
     public var interruzionePosta: Interruzione?
+    /// La pausa chiesta dall'interfaccia (spec § 10): si guarda fra un file e l'altro (mai fra il «togli» e il
+    /// «tolto» di uno zip); se è accesa il riordino si ferma con `PausaRichiesta`. Per riprendere si rilancia, e il
+    /// consenso si registra di nuovo (vale per un giro).
+    public var pausa: RichiestaPausa?
     /// Solo prove: si ferma subito prima di provare a togliere lo zip numero N+1 di questo giro.
     var fermaPrimaDelloZip: Int?
     /// Solo prove: si ferma subito dopo aver tolto lo zip numero N+1 di questo giro, prima della riga «tolto».
@@ -437,6 +441,7 @@ public enum SulPosto {
             oe.margine = opzioni.margine
             oe.interruzione = opzioni.interruzione
             oe.interruzionePosta = opzioni.interruzionePosta
+            oe.pausa = opzioni.pausa
             oe.modoRinomina = opzioni.modoRinomina
             oe.tentaCloni = opzioni.tentaCloni ?? (volume.cloni == true)
             let lavoro = LavoroCopia(piano: piano, inventario: inventario, recinto: recinto, registro: registro,
@@ -451,6 +456,7 @@ public enum SulPosto {
             let sp = LavoroSulPosto(lavoro: lavoro, backup: backup, zips: zips, ordine: ordine, mancanti: mancanti,
                                     consenso: consenso, opzioni: opzioni)
             try sp.esegui()
+            if !lavoro.fermataPerSpazio { lavoro.segnalaFase(.verifica) }
             let verifica = try lavoro.verifica()
             var r = sp.rapporto(verifica, esecuzione: id, ripresa: ripresa != nil, spazio: spazio, destinazioneNuova: !esisteDest)
             sp.salva(&r)
@@ -686,8 +692,10 @@ final class LavoroSulPosto {
                                              motivo: "ripreso: lo zip era già stato tolto prima dell'interruzione"), scarica: true)
         }
 
+        lavoro.segnala(Avanzamento(fileFatti: 0, fileTotali: totali, byteFatti: 0, byteTotali: byteTotali, ultimo: nil))
         // 1. i file sciolti: spostati con una rinomina esclusiva
         for v in sciolti {
+            try opzioni.pausa.controlla()   // la pausa si guarda solo fra un file e l'altro
             try eseguiSposta(v)
             if lavoro.fermataPerSpazio { return }
             avanza(v)
@@ -709,6 +717,7 @@ final class LavoroSulPosto {
                 return
             }
             for v in voci {
+                try opzioni.pausa.controlla()   // a metà di uno zip va bene: lo zip resta finché non è tutto fatto
                 if mancanti.contains(v.n) {
                     if !verificato(v.n) {
                         try lavoro.errore(.file(v.n), "il file non è più nello zip «\(nome)» (lo zip è cambiato o non c'è): "
@@ -726,12 +735,15 @@ final class LavoroSulPosto {
         try togliZip(definitivo: true)
 
         // 3. le viste (cloni sul Mac con APFS, sempre l'indice Viste.html)
+        if !piano.viste.isEmpty { lavoro.segnalaFase(.viste) }
         for vista in piano.viste {
+            try opzioni.pausa.controlla()
             lavoro.modiViste[vista.n] = try lavoro.eseguiVista(vista)
             if lavoro.fermataPerSpazio { return }
         }
         if !piano.viste.isEmpty { try lavoro.produciIndice() }
         if lavoro.fermataPerSpazio { return }
+        try opzioni.pausa.controlla()
         // 4. la posta: indice, allegati e messaggi illeggibili, letti dalla mbox già nel risultato (passo 7)
         try lavoro.produciPosta()
     }
@@ -739,8 +751,8 @@ final class LavoroSulPosto {
     private func avanza(_ v: VocePiano) {
         fatti += 1
         byteFatti += v.dim
-        lavoro.avanzamento?(Avanzamento(fileFatti: fatti, fileTotali: totali, byteFatti: byteFatti, byteTotali: byteTotali,
-                                        ultimo: v.a))
+        lavoro.segnala(Avanzamento(fileFatti: fatti, fileTotali: totali, byteFatti: byteFatti, byteTotali: byteTotali,
+                                   ultimo: v.a))
     }
 
     private func verificato(_ n: Int) -> Bool {

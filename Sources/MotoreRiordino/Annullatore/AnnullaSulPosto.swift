@@ -116,13 +116,18 @@ extension LavoroAnnullamento {
         // 1. viste e Viste.html
         for (k, s) in operazioni {
             if case .file = k { continue }
+            try opzioni.pausa.controlla()   // la pausa si guarda solo fra un file e l'altro
             try annulla(k, s)
+            fatta(s)
         }
         // 2. i doppioni degli zip tolti (dal file tenuto, ancora nel risultato o già tornato nel backup)
+        try opzioni.pausa.controlla()
         try ricreaDoppioni(sp)
         // 3. i file
         for (k, s) in operazioni {
             guard case .file(let n) = k else { continue }
+            try opzioni.pausa.controlla()
+            defer { fatta(s) }
             if s.azione == "sposta" {
                 try rimettiNelBackup(k, s, verso: s.da)
             } else if let posto = sp.posti[n] {
@@ -281,7 +286,10 @@ extension LavoroAnnullamento {
                     + "contenuto non è perso: è identico al file tenuto, che torna nel backup.", quanti: doppioni.count))
             }
         }
-        for v in doppioni { try ricrea(v, sp, senzaSpazio) }
+        for v in doppioni {
+            try opzioni.pausa.controlla()
+            try ricrea(v, sp, senzaSpazio)
+        }
     }
 
     private func ricrea(_ v: VocePiano, _ sp: ContestoSulPosto, _ senzaSpazio: String?) throws {

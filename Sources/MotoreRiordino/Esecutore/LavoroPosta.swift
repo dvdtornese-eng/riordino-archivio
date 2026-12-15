@@ -272,6 +272,7 @@ extension LavoroCopia {
     func produciPosta() throws {
         let voci = piano.file.filter { $0.categoria == .posta && $0.a != nil && $0.azione != .nessuna }.sorted { $0.n < $1.n }
         guard !voci.isEmpty else { return }
+        segnalaFase(.posta)
         var r = RapportoPosta()
         var caselle: [CasellaPosta] = []
         for v in voci {
@@ -324,6 +325,7 @@ extension LavoroCopia {
 
         // 2. gli allegati, ognuno una volta sola (rileggendo solo il suo tratto della mbox)
         for x in dati.allegati {
+            try opzioni.pausa.controlla()   // fra un allegato e l'altro, mai a metà
             guard let casella = caselle[safe: x.trovato.mbox] else { continue }
             let componenti = try Recinto.componenti(casella.a)
             let t = x.trovato

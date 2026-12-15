@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Come aprirlo la prima volta · Riordino Backup</title>
+<style>
+:root{color-scheme:light dark;font:16px -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}
+body{max-width:760px;margin:40px auto;padding:0 28px;line-height:1.55}
+h1{font-size:30px;margin-bottom:4px}
+.sotto{color:GrayText;margin-top:0}
+.passo{display:flex;gap:15px;margin:22px 0;align-items:flex-start}
+.n{background:#1f7ae0;color:#fff;border-radius:50%;width:30px;height:30px;display:grid;place-items:center;font-weight:700;flex:none}
+.riquadro{border:1px solid #8885;border-radius:14px;padding:16px 18px;margin:20px 0}
+.nota{border-radius:12px;padding:14px 16px;background:#e7a52a22;border:1px solid #e7a52a66}
+kbd{border:1px solid #8888;border-radius:5px;padding:0 5px;font:inherit}
+</style>
+<body>
+<h1>Come aprirlo la prima volta</h1>
+<p class="sotto">Una sola conferma, la prima volta. Non serve il Terminale.</p>
+
+<div class="riquadro">
+<strong>Perché il Mac chiede una conferma?</strong>
+<p>Riordino Backup non è firmato con un certificato sviluppatore Apple né autenticato da Apple. Per questo, al primo
+avvio, il Mac dice che non può verificare lo sviluppatore. Non vuol dire che abbia trovato qualcosa di pericoloso:
+vuol dire solo che il programma non è passato dalla verifica di Apple.</p>
+</div>
+
+<div class="passo"><span class="n">1</span><div><strong>Mettilo nelle Applicazioni</strong><br>
+Trascina <em>Riordino Backup</em> nella cartella <em>Applicazioni</em> (nella finestra di questo disco c'è la freccia).
+Poi espelli il disco «Riordino Backup».</div></div>
+
+<div class="passo"><span class="n">2</span><div><strong>Prova ad aprirlo una volta</strong><br>
+Apri <em>Riordino Backup</em> dalla cartella Applicazioni. Compare un messaggio che dice che il Mac non può verificarlo:
+chiudilo con <em>Fine</em> (o <em>Annulla</em>). Non scegliere «Sposta nel Cestino».</div></div>
+
+<div class="passo"><span class="n">3</span><div><strong>Autorizzalo da Impostazioni di Sistema</strong><br>
+Apri <em>Impostazioni di Sistema → Privacy e sicurezza</em>, scorri fino a <em>Sicurezza</em> e premi
+<strong>Apri comunque</strong> accanto alla riga su Riordino Backup. Conferma con la password del Mac o con Touch ID,
+poi premi <em>Apri</em>. Dalla volta dopo si apre come gli altri programmi.</div></div>
+
+<div class="riquadro">
+<strong>Su macOS 13 Ventura e 14 Sonoma c'è anche una strada più corta:</strong> nella cartella Applicazioni fai clic
+con il tasto destro (o <kbd>ctrl</kbd>-clic) su Riordino Backup, scegli <em>Apri</em> e poi di nuovo <em>Apri</em>.
+Su macOS 15 Sequoia e successivi questa strada non c'è più: usa il passo 3.
+</div>
+
+<div class="passo"><span class="n">4</span><div><strong>Lascia leggere il disco del backup</strong><br>
+Quando scegli la cartella del backup il Mac può chiedere se Riordino Backup può accedere ai file di un disco esterno o
+delle cartelle Documenti, Scrivania e Download. Rispondi <em>Consenti</em>: senza, il programma non può leggere il
+backup.</div></div>
+
+<div class="nota"><strong>Non trovi «Apri comunque»?</strong> Controlla di aver provato prima ad aprire il programma
+(passo 2) e che sia nella cartella Applicazioni. Il pulsante resta per circa un'ora dopo il tentativo: se è sparito,
+riprova il passo 2. Non disattivare le protezioni del Mac e non eseguire comandi copiati da internet.</div>
+
+<p style="color:GrayText;font-size:13px;margin-top:26px">Il programma ha bisogno di macOS 13 Ventura o più recente e
+funziona sia sui Mac con chip Apple sia su quelli con processore Intel. Le posizioni e i testi di Impostazioni di Sistema
+possono cambiare un poco da una versione di macOS all'altra.</p>
+</body>
+</html>

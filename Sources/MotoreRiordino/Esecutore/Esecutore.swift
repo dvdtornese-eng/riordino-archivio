@@ -54,6 +54,9 @@ public struct OpzioniEsecuzione: Sendable {
     /// Solo per le prove: ferma la copia durante i file della posta (indice, allegati, Da controllare.mbox), contati
     /// in questo giro come i file del piano.
     public var interruzionePosta: Interruzione?
+    /// La pausa chiesta dall'interfaccia (spec § 10): si guarda fra un file e l'altro; se è accesa il lavoro si ferma
+    /// con `PausaRichiesta` e si riprende rilanciando la stessa copia.
+    public var pausa: RichiestaPausa?
     /// Solo per le prove: obbliga un modo di rinomina.
     var modoRinomina: ModoRinomina?
     /// Solo per le prove: prova i cloni anche dove il piano dice che il disco non li sa fare (per provare il ripiego).
@@ -64,6 +67,18 @@ public struct OpzioniEsecuzione: Sendable {
     }
 }
 
+/// Che cosa sta facendo un lavoro lungo, per la scritta sotto la barra (spec § 10).
+public enum FaseAvanzamento: String, Sendable, Equatable {
+    /// I file del piano (estratti, copiati o spostati); sull'annullamento, i file tolti o rimessi.
+    case file
+    /// Le viste: album, documenti per tipo, Viste.html.
+    case viste
+    /// La posta: indice e allegati (passo 7). Una casella grande si legge tutta: può volerci un po'.
+    case posta
+    /// La verifica finale: si rilegge ogni file scritto (spec § 11).
+    case verifica
+}
+
 /// A che punto è la copia (per la barra di avanzamento, § 10).
 public struct Avanzamento: Sendable {
     public let fileFatti: Int
@@ -72,6 +87,18 @@ public struct Avanzamento: Sendable {
     public let byteTotali: UInt64
     /// Il file appena fatto (percorso nel risultato).
     public let ultimo: String?
+    /// Che cosa si sta facendo: dopo i file vengono le viste, la posta e la verifica, che non hanno un conto per file.
+    public var fase: FaseAvanzamento = .file
+
+    public init(fileFatti: Int, fileTotali: Int, byteFatti: UInt64, byteTotali: UInt64, ultimo: String?,
+                fase: FaseAvanzamento = .file) {
+        self.fileFatti = fileFatti
+        self.fileTotali = fileTotali
+        self.byteFatti = byteFatti
+        self.byteTotali = byteTotali
+        self.ultimo = ultimo
+        self.fase = fase
+    }
 }
 
 /// `.riordino/esecuzione.json`: chi ha cominciato questa copia e con quale piano. Si scrive una volta sola.
@@ -251,6 +278,7 @@ public enum Esecutore {
                                      opzioni: opzioni, avanzamento: avanzamento)
             lavoro.problemi = problemiDelBackup(piano) + problemi
             try lavoro.esegui()
+            if !lavoro.fermataPerSpazio { lavoro.segnalaFase(.verifica) }
             let verifica = try lavoro.verifica()
             var r = lavoro.rapporto(verifica, esecuzione: id, ripresa: ripresa != nil)
             lavoro.salva(&r)
@@ -341,6 +369,8 @@ final class LavoroCopia {
     let lettore: LettoreContenuti
     let opzioni: OpzioniEsecuzione
     let avanzamento: ((Avanzamento) -> Void)?
+    /// L'ultimo avanzamento mandato: le fasi dopo i file (viste, posta, verifica) ripetono i suoi numeri.
+    var ultimoAvanzamento: Avanzamento?
     let fuso: TimeZone
     /// Si provano i cloni per le viste (Mac con APFS); diventa falso al primo «il disco non li sa fare».
     var clonare: Bool
@@ -392,21 +422,39 @@ final class LavoroCopia {
         let byteTotali = daFare.reduce(UInt64(0)) { $0 + $1.dim }
         var fatti = 0
         var byteFatti: UInt64 = 0
+        segnala(Avanzamento(fileFatti: 0, fileTotali: daFare.count, byteFatti: 0, byteTotali: byteTotali, ultimo: nil))
         for v in daFare {
+            try opzioni.pausa.controlla()   // la pausa si guarda solo qui, fra un file e l'altro
             try eseguiFile(v)
             if fermataPerSpazio { return }
             fatti += 1
             byteFatti += v.dim
-            avanzamento?(Avanzamento(fileFatti: fatti, fileTotali: daFare.count, byteFatti: byteFatti,
-                                     byteTotali: byteTotali, ultimo: v.a))
+            segnala(Avanzamento(fileFatti: fatti, fileTotali: daFare.count, byteFatti: byteFatti,
+                                byteTotali: byteTotali, ultimo: v.a))
         }
+        if !piano.viste.isEmpty { segnalaFase(.viste) }
         for vista in piano.viste {
+            try opzioni.pausa.controlla()
             modiViste[vista.n] = try eseguiVista(vista)
             if fermataPerSpazio { return }
         }
         if !piano.viste.isEmpty { try produciIndice() }
         if fermataPerSpazio { return }
+        try opzioni.pausa.controlla()
         try produciPosta()
+    }
+
+    /// Manda l'avanzamento all'interfaccia (se c'è) e lo ricorda per le fasi dopo i file.
+    func segnala(_ a: Avanzamento) {
+        ultimoAvanzamento = a
+        avanzamento?(a)
+    }
+
+    /// Dice all'interfaccia che comincia un'altra fase (viste, posta, verifica), con i numeri dell'ultimo avanzamento.
+    func segnalaFase(_ f: FaseAvanzamento) {
+        let u = ultimoAvanzamento
+        segnala(Avanzamento(fileFatti: u?.fileFatti ?? 0, fileTotali: u?.fileTotali ?? 0, byteFatti: u?.byteFatti ?? 0,
+                            byteTotali: u?.byteTotali ?? 0, ultimo: nil, fase: f))
     }
 
     // MARK: registro

@@ -38,6 +38,9 @@ public struct OpzioniAnnullamento: Sendable {
     public var interruzione: Int?
     /// Sul posto: lo spazio da lasciare libero sul disco quando si rifanno i doppioni degli zip tolti (sono copie).
     public var margine: UInt64 = Pianificatore.margineDiLavoro
+    /// La pausa chiesta dall'interfaccia (spec § 9.5 regola 4, § 10): si guarda fra un file e l'altro; se è accesa
+    /// l'annullamento si ferma con `PausaRichiesta` e si riprende rilanciandolo (come dopo un'interruzione).
+    public var pausa: RichiestaPausa?
     /// Solo prove: obbliga un modo di rinomina, e si ferma fra collegamento e rimozione del nome vecchio.
     var modoRinomina: ModoRinomina?
     var interrompiDopoCollegamento = false
@@ -50,8 +53,9 @@ public enum Annullatore {
     /// Annulla (o, senza `opzioni.esegui`, mostra in anteprima) la copia nuova fatta in `destinazione`.
     /// Se l'annullamento non può cominciare restituisce un rapporto «rifiutato» senza aver toccato nulla.
     /// Lancia `InterruzioneSimulata` solo se le opzioni lo chiedono (prove).
-    public static func annulla(destinazione: URL, opzioni: OpzioniAnnullamento = OpzioniAnnullamento()) throws
-        -> RapportoAnnullamento {
+    /// `avanzamento` (facoltativo) riceve, durante il lavoro, i file controllati (tolti, rimessi o lasciati) sul totale.
+    public static func annulla(destinazione: URL, opzioni: OpzioniAnnullamento = OpzioniAnnullamento(),
+                               avanzamento: ((Avanzamento) -> Void)? = nil) throws -> RapportoAnnullamento {
         let dest = EsameDestinazione.risolvi(destinazione)
         func rifiuta(_ spiegazione: String) -> RapportoAnnullamento {
             RapportoAnnullamento(destinazione: dest.path, stato: .rifiutato, codice: 1,
@@ -125,6 +129,7 @@ public enum Annullatore {
                 return rifiuta("La cartella «\(dest.path)» è cambiata mentre partivo: rilancia il comando.")
             }
             let lavoro = LavoroAnnullamento(recinto: recinto, lettura: lettura, backup: backup, opzioni: opzioni)
+            lavoro.avanzamento = avanzamento
             if sulPosto {
                 do {
                     lavoro.sulPosto = try ContestoSulPosto.prepara(recinto: recinto, lettura: lettura)
@@ -172,6 +177,12 @@ final class LavoroAnnullamento {
     var problemi: [Problema] = []
     /// Solo per l'annullamento di un riordino sul posto (AnnullaSulPosto.swift).
     var sulPosto: ContestoSulPosto?
+    /// Chi segue il lavoro (l'interfaccia): file controllati sul totale.
+    var avanzamento: ((Avanzamento) -> Void)?
+    private var operazioniTotali = 0
+    private var operazioniFatte = 0
+    private var byteTotali: UInt64 = 0
+    private var byteFatti: UInt64 = 0
 
     /// L'elenco del backup, per ritrovare gli originali (nil se il backup non si trova o non si legge).
     private var inventario: Inventario?
@@ -202,15 +213,32 @@ final class LavoroAnnullamento {
         // le operazioni che hanno scritto (o cominciato a scrivere), dalla più recente: il registro al contrario
         let operazioni = lettura.stati.filter { $0.value.tentativi > 0 && $0.value.a != nil }
             .sorted { $0.value.ultimoIntento > $1.value.ultimoIntento }
+        operazioniTotali = operazioni.count
+        byteTotali = operazioni.reduce(UInt64(0)) { $0 + ($1.value.dim ?? 0) }
+        segnala(nil)
         if let sp = sulPosto {
             try eseguiSulPosto(operazioni, sp)
         } else {
             for (k, s) in operazioni {
+                try opzioni.pausa.controlla()   // fra un file e l'altro, mai a metà
                 try annulla(k, s)
+                fatta(s)
             }
         }
         try cartelle()
         guarda()
+    }
+
+    /// Un'operazione del registro è stata controllata (tolta, rimessa o lasciata con il motivo): avanti di uno.
+    func fatta(_ s: StatoOperazione) {
+        operazioniFatte += 1
+        byteFatti += s.dim ?? 0
+        segnala(s.a)
+    }
+
+    private func segnala(_ ultimo: String?) {
+        avanzamento?(Avanzamento(fileFatti: operazioniFatte, fileTotali: operazioniTotali, byteFatti: byteFatti,
+                                 byteTotali: byteTotali, ultimo: ultimo))
     }
 
     // MARK: il backup (solo lettura)

@@ -301,8 +301,39 @@ def contenuto_takeout():
     return v
 
 
+def base64_righe(dati, larghezza=76, fine="\n"):
+    """Base64 a righe di `larghezza` caratteri, come lo scrivono i programmi di posta."""
+    import base64
+    t = base64.b64encode(dati).decode("ascii")
+    return "".join(t[i:i + larghezza] + fine for i in range(0, len(t), larghezza))
+
+
+def riempitivo(seme, n):
+    """`n` byte sempre uguali, che non si comprimono (catena di SHA-256)."""
+    fuori = b""
+    blocco = seme.encode("utf-8")
+    while len(fuori) < n:
+        blocco = hashlib.sha256(blocco).digest()
+        fuori += blocco
+    return fuori[:n]
+
+
+# I contenuti degli allegati della mbox finta (le prove Swift li ritrovano byte per byte).
+ALLEGATO_PDF = b"%PDF-1.4\n% allegato finto\n"
+FATTURA_PDF = "%PDF-1.4\n% fattura finta n° 12\n".encode("utf-8")
+NOTE_TXT = "Prima riga delle note è accentata.\nSeconda riga con soft break e un uguale =.".encode("utf-8")
+NOME_STRANO_TXT = b"contenuto del file con il nome strano\n"
+SENZA_NOME_BIN = b"dati senza nome\x00\x01\x02"
+DATI_BIN = bytes(range(256)) + bytes(range(44))
+LOGO_PNG = b"\x89PNG\r\n\x1a\n" + riempitivo("logo della firma", 120)          # piccolo: non si estrae
+IMMAGINE_PNG = b"\x89PNG\r\n\x1a\n" + riempitivo("immagine nel testo", 12000)  # da 10 KB in su: si estrae
+
+
 def mbox():
-    """Una mbox di Gmail con 4 messaggi: etichette multiple, un allegato, un charset raro, un messaggio rotto."""
+    """Una mbox di Gmail con 8 messaggi (vedi le prove PostaTests): etichette con virgole e accenti, allegati in
+    base64 e quoted-printable, multipart annidati, nomi RFC 2231 e RFC 2047, charset diversi, una riga «>From »,
+    fine riga CRLF, un messaggio senza data, un allegato doppio, un nome vietato, un messaggio inoltrato, un
+    allegato che non si decodifica e un messaggio rotto (l'ultimo)."""
     m = []
     m.append(
         "From 1000000000000000001@xxx Sat May 04 10:00:00 +0000 2019\n"
@@ -326,6 +357,7 @@ def mbox():
         "To: Mittente di prova <mittente@example.invalid>\n"
         "Subject: Messaggio con allegato\n"
         "Date: Mon, 3 Feb 2020 09:30:00 +0000\n"
+        "Message-ID: <prova-2@example.invalid>\n"
         "MIME-Version: 1.0\n"
         "Content-Type: multipart/mixed; boundary=\"confine-finto\"\n"
         "\n"
@@ -338,7 +370,7 @@ def mbox():
         "Content-Disposition: attachment; filename=\"allegato.pdf\"\n"
         "Content-Transfer-Encoding: base64\n"
         "\n"
-        "JVBERi0xLjQKJSBhbGxlZ2F0byBmaW50bwo=\n"
+        + base64_righe(ALLEGATO_PDF) +
         "--confine-finto--\n"
         "\n")
     # charset raro (ISO-8859-1) e fine riga CRLF
@@ -349,13 +381,166 @@ def mbox():
         "From: Mittente di prova <mittente@example.invalid>\r\n"
         "Subject: =?ISO-8859-1?Q?Citt=E0_di_prova?=\r\n"
         "Date: Tue, 9 Mar 2021 08:00:00 +0000\r\n"
+        "Message-ID: <prova-3@example.invalid>\r\n"
         "Content-Type: text/plain; charset=ISO-8859-1\r\n"
         "Content-Transfer-Encoding: 8bit\r\n"
         "\r\n").encode("ascii") + "Città e perché, scritto in Latin-1.\r\n\r\n".encode("latin-1"))
+    # multipart annidati (mixed > alternative), testo quoted-printable, un logo piccolo nel testo, un nome RFC 2231
+    # spezzato in due pezzi, un nome RFC 2047, intestazioni in UTF-8 (base64), ISO-8859-15 e Windows-1252,
+    # etichette con una virgola fra virgolette e un accento
+    m.append(
+        "From 1000000000000000004@xxx Thu Jun 10 15:45:00 +0000 2021\n"
+        "X-GM-THRID: 1000000000000000004\n"
+        "X-Gmail-Labels: \"Viaggi, 2022\",Società,Aperto\n"
+        "From: =?UTF-8?B?U29jaWV0w6AgZGkgcHJvdmE=?= <societa@example.invalid>\n"
+        "To: Mittente di prova <mittente@example.invalid>,\n"
+        " altro@example.invalid\n"
+        "Cc: =?iso-8859-15?Q?Ufficio_=A4uro?= <ufficio@example.invalid>\n"
+        "Subject: =?windows-1252?Q?Preventivo_=93nuovo=94_=96_giugno?=\n"
+        "Date: Thu, 10 Jun 2021 17:45:00 +0200\n"
+        "Message-ID: <prova-4@example.invalid>\n"
+        "MIME-Version: 1.0\n"
+        "Content-Type: multipart/mixed; boundary=\"esterno\"\n"
+        "\n"
+        "Preambolo che i programmi di posta non mostrano.\n"
+        "--esterno\n"
+        "Content-Type: multipart/alternative; boundary=\"interno\"\n"
+        "\n"
+        "--interno\n"
+        "Content-Type: text/plain; charset=UTF-8\n"
+        "Content-Transfer-Encoding: quoted-printable\n"
+        "\n"
+        "Buongiorno, ecco il preventivo. Prezzo: 10 =E2=82=AC, riga spezzata con un a =\n"
+        "capo morbido.\n"
+        "--interno\n"
+        "Content-Type: text/html; charset=UTF-8\n"
+        "Content-Transfer-Encoding: quoted-printable\n"
+        "\n"
+        "<p>Buongiorno, ecco il preventivo.</p>\n"
+        "--interno--\n"
+        "--esterno\n"
+        "Content-Type: image/png\n"
+        "Content-Transfer-Encoding: base64\n"
+        "Content-ID: <logo@firma>\n"
+        "Content-Disposition: inline\n"
+        "\n"
+        + base64_righe(LOGO_PNG) +
+        "--esterno\n"
+        "Content-Type: application/pdf\n"
+        "Content-Disposition: attachment;\n"
+        " filename*0*=UTF-8''fattura%20n%C2%B0%20;\n"
+        " filename*1=\"12.pdf\"\n"
+        "Content-Transfer-Encoding: base64\n"
+        "\n"
+        + base64_righe(FATTURA_PDF) +
+        "--esterno\n"
+        "Content-Type: text/plain; charset=UTF-8; name=\"=?UTF-8?Q?note_=C3=A8.txt?=\"\n"
+        "Content-Disposition: attachment; filename=\"=?UTF-8?Q?note_=C3=A8.txt?=\"\n"
+        "Content-Transfer-Encoding: quoted-printable\n"
+        "\n"
+        "Prima riga delle note =C3=A8 accentata.\n"
+        "Seconda riga con soft=\n"
+        " break e un uguale =3D.\n"
+        "--esterno--\n"
+        "\n")
+    # fine riga CRLF con allegati: la copia identica di allegato.pdf (base64 a righe diverse) con un altro nome,
+    # un nome vietato («/», «:», «?» e un carattere di controllo, in RFC 2231), un allegato senza nome e un
+    # messaggio inoltrato (message/rfc822)
+    m.append((
+        "From 1000000000000000005@xxx Thu Sep 01 08:00:00 +0000 2022\r\n"
+        "X-GM-THRID: 1000000000000000005\r\n"
+        "X-Gmail-Labels: Posta in arrivo\r\n"
+        "From: Persona di prova <persona@example.invalid>\r\n"
+        "To: Mittente di prova <mittente@example.invalid>\r\n"
+        "Subject: Inoltro con allegati\r\n"
+        "Date: Thu, 1 Sep 2022 10:00:00 +0200\r\n"
+        "Message-ID: <prova-5@example.invalid>\r\n"
+        "MIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=b5\r\n"
+        "\r\n"
+        "--b5\r\n"
+        "Content-Type: text/plain; charset=UTF-8\r\n"
+        "\r\n"
+        "Ti inoltro tutto.\r\n"
+        "--b5\r\n"
+        "Content-Type: application/pdf; name=\"copia dell'allegato.pdf\"\r\n"
+        "Content-Disposition: attachment; filename=\"copia dell'allegato.pdf\"\r\n"
+        "Content-Transfer-Encoding: base64\r\n"
+        "\r\n"
+        + base64_righe(ALLEGATO_PDF, larghezza=12, fine="\r\n") +
+        "--b5\r\n"
+        "Content-Type: text/plain\r\n"
+        "Content-Disposition: attachment; filename*=UTF-8''..%2F..%2Ffuori%3Aprova%3F%01.txt\r\n"
+        "Content-Transfer-Encoding: base64\r\n"
+        "\r\n"
+        + base64_righe(NOME_STRANO_TXT, fine="\r\n") +
+        "--b5\r\n"
+        "Content-Type: application/octet-stream\r\n"
+        "Content-Disposition: attachment\r\n"
+        "Content-Transfer-Encoding: base64\r\n"
+        "\r\n"
+        + base64_righe(SENZA_NOME_BIN, fine="\r\n") +
+        "--b5\r\n"
+        "Content-Type: message/rfc822\r\n"
+        "Content-Disposition: attachment\r\n"
+        "\r\n"
+        "From: Persona di prova <persona@example.invalid>\r\n"
+        "Subject: Messaggio inoltrato\r\n"
+        "Date: Wed, 31 Aug 2022 10:00:00 +0200\r\n"
+        "\r\n"
+        "Testo del messaggio inoltrato.\r\n"
+        "--b5--\r\n"
+        "\r\n").encode("ascii"))
+    # senza l'intestazione Date (la data viene dalla riga «From »), un oggetto in un charset sconosciuto (resta
+    # com'era, con una nota), un allegato con il nome e un'immagine senza nome da 10 KB in su (si estrae)
+    m.append(
+        "From 1000000000000000006@xxx Fri Mar 03 07:15:00 +0000 2023\n"
+        "X-GM-THRID: 1000000000000000006\n"
+        "X-Gmail-Labels: Posta in arrivo\n"
+        "From: Mittente di prova <mittente@example.invalid>\n"
+        "Subject: =?x-sconosciuto?Q?Oggetto_strano?=\n"
+        "Message-ID: <prova-6@example.invalid>\n"
+        "Content-Type: multipart/mixed; boundary=b6\n"
+        "\n"
+        "--b6\n"
+        "Content-Type: text/plain\n"
+        "\n"
+        "Senza data.\n"
+        "--b6\n"
+        "Content-Type: application/octet-stream; name=\"dati.bin\"\n"
+        "Content-Transfer-Encoding: base64\n"
+        "\n"
+        + base64_righe(DATI_BIN) +
+        "--b6\n"
+        "Content-Type: image/png\n"
+        "Content-Transfer-Encoding: base64\n"
+        "\n"
+        + base64_righe(IMMAGINE_PNG) +
+        "--b6--\n"
+        "\n")
+    # un allegato che non si decodifica (base64 rotto) e una data che non si legge: il messaggio è illeggibile e va
+    # in «Da controllare.mbox»
+    m.append(
+        "From 1000000000000000007@xxx Fri May 05 11:00:00 +0000 2023\n"
+        "X-GM-THRID: 1000000000000000007\n"
+        "X-Gmail-Labels: Posta in arrivo\n"
+        "From: Mittente di prova <mittente@example.invalid>\n"
+        "Subject: Allegato rotto\n"
+        "Date: ieri pomeriggio\n"
+        "Message-ID: <prova-7@example.invalid>\n"
+        "Content-Type: multipart/mixed; boundary=b7\n"
+        "\n"
+        "--b7\n"
+        "Content-Type: application/pdf; name=\"rotto.pdf\"\n"
+        "Content-Transfer-Encoding: base64\n"
+        "\n"
+        "JVBERi0x@@@@\n"
+        "--b7--\n"
+        "\n")
     # messaggio rotto: intestazioni a metà, nessuna riga vuota, nessun corpo
     m.append(
-        "From 1000000000000000004@xxx Wed Nov 15 12:00:00 +0000 2023\n"
-        "X-GM-THRID: 1000000000000000004\n"
+        "From 1000000000000000008@xxx Wed Nov 15 12:00:00 +0000 2023\n"
+        "X-GM-THRID: 1000000000000000008\n"
         "X-Gmail-Labels: Spam\n"
         "From: sconosciuto@example.invalid\n"
         "Subject: Messaggio rotto\n"

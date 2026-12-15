@@ -113,8 +113,13 @@ public final class LettoreZip {
             var risultato: [UInt8] = []
             risultato.reserveCapacity(quanti)
             while risultato.count < quanti {
-                guard let d = try handle.read(upToCount: quanti - risultato.count), !d.isEmpty else { break }
-                risultato.append(contentsOf: d)
+                // sul Mac: riserva «autorelease» svuotata a ogni lettura (vedi `senzaAccumulo`)
+                let letti = try senzaAccumulo { () -> Int in
+                    guard let d = try handle.read(upToCount: quanti - risultato.count), !d.isEmpty else { return 0 }
+                    risultato.append(contentsOf: d)
+                    return d.count
+                }
+                if letti == 0 { break }
             }
             return risultato
         } catch {

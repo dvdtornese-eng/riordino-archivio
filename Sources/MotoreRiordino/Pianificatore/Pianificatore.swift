@@ -119,7 +119,8 @@ struct Pianificazione {
         cercaDoppioniNelloStessoPosto()
 
         // file che nasceranno nei passi successivi: i loro nomi si tengono liberi
-        let produrre = daProdurre(conPosta: servizi.posta != nil)
+        let produrre = servizi.posta == nil ? daProdurre(posta: nil)
+            : daProdurre(posta: analisi.google?.posta ?? RiepilogoPosta(cartella: servizi.posta!))
         // viste richieste (album, documenti, contesto, posto dei doppioni)
         let richiesteViste = richiesteDiViste(foto: foto)
 
@@ -580,15 +581,20 @@ struct Pianificazione {
 
     // MARK: - file che nasceranno dopo
 
-    func daProdurre(conPosta: Bool) -> [DaProdurre] {
+    /// I file che il programma scriverà oltre a quelli del backup. Per la posta i messaggi sono quelli contati
+    /// dall'analisi; gli allegati no: per contarli bisogna leggere ogni messaggio, e lo si fa durante la copia.
+    func daProdurre(posta: RiepilogoPosta?) -> [DaProdurre] {
         var r: [DaProdurre] = []
-        if conPosta {
+        if let posta = posta {
+            let messaggi = posta.messaggi.map { Testo.conta($0, "messaggio", "messaggi") + ": " } ?? ""
             r.append(DaProdurre(a: "\(NomiRisultato.posta)/indice.csv", passo: 7,
-                                descrizione: "elenco dei messaggi: data, mittente, destinatari, oggetto, etichette, allegati"))
+                                descrizione: "elenco dei messaggi (\(messaggi)data, mittente, destinatari, oggetto, etichette, "
+                                    + "allegati), da aprire con Excel o Numbers; la casella resta intatta accanto"))
             r.append(DaProdurre(a: "\(NomiRisultato.posta)/\(NomiRisultato.allegati)", passo: 7,
-                                descrizione: "allegati estratti, per anno: \(NomiRisultato.allegati)/AAAA/AAAA-MM-GG – mittente – nomefile"))
-            r.append(DaProdurre(a: "\(NomiRisultato.posta)/Da controllare.mbox", passo: 7,
-                                descrizione: "solo se ci sono messaggi illeggibili: copiati qui, mai scartati"))
+                                descrizione: "allegati estratti, per anno: \(NomiRisultato.allegati)/AAAA/AAAA-MM-GG – mittente – nomefile; "
+                                    + "gli allegati identici una volta sola (si contano durante la copia)"))
+            r.append(DaProdurre(a: NomiRisultato.posta + "/Da controllare.mbox", passo: 7,
+                                descrizione: "solo se ci sono messaggi illeggibili: copiati qui così come sono, mai scartati"))
         }
         r.append(DaProdurre(a: "RAPPORTO.html", passo: 4,
                             descrizione: "cosa è stato fatto, conti prima e dopo, accettazione"))

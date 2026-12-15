@@ -145,9 +145,11 @@ final class EsecutoreTests: XCTestCase {
                 XCTAssertEqual(fuso.component(.minute, from: data), Int((voce.oraDOS >> 5) & 0x3F), a)
             }
         }
-        // nient'altro nel risultato: i file del piano e Viste.html (le viste non si copiano)
+        // nient'altro nel risultato: i file del piano, Viste.html (le viste non si copiano) e i 10 file della posta
+        // (indice, 8 allegati, Da controllare.mbox)
         let albero = try Self.albero(dest)
-        XCTAssertEqual(albero.count, 72)
+        XCTAssertEqual(albero.count, 82)
+        XCTAssertNotNil(albero["Posta/indice.csv"])
         XCTAssertNotNil(albero[NomiRisultato.indiceViste])
         for v in p.viste { XCTAssertNil(albero[Percorsi.nfc(v.a)], "vista copiata: \(v.a)") }
         // il rapporto è in .riordino, in JSON e in parole
@@ -388,7 +390,9 @@ final class EsecutoreTests: XCTestCase {
         XCTAssertEqual(r.stato, .completa)
         XCTAssertEqual(r.scrittiInQuestoGiro.file, 0)
         XCTAssertEqual(try Self.albero(dest, date: true), prima)
-        XCTAssertEqual(try Self.righe(dest).filter { $0.fase == .intento }.count, 72)   // 71 file e Viste.html, una volta
+        // 71 file, Viste.html e i 10 file della posta, una volta; l'indice della posta e «Da controllare.mbox» hanno
+        // una seconda riga «intento», con l'impronta, prima di prendere il loro nome
+        XCTAssertEqual(try Self.righe(dest).filter { $0.fase == .intento }.count, 84)
     }
 
     // MARK: - mai sopra un altro file
@@ -496,7 +500,7 @@ final class EsecutoreTests: XCTestCase {
         XCTAssertTrue(r.viste.allSatisfy { $0.aPosto && $0.modo == .indice })
         let errori = try Self.righe(dest).filter { $0.vista != nil }
         XCTAssertEqual(errori.map(\.fase), [.intento, .errore])   // un tentativo solo, poi basta
-        XCTAssertEqual(try Self.albero(dest).count, 72)
+        XCTAssertEqual(try Self.albero(dest).count, 82)
         #endif
     }
 
@@ -526,7 +530,7 @@ final class EsecutoreTests: XCTestCase {
             let r = try copia("takeout", o)
             XCTAssertEqual(r.stato, .completa, "\(modo): \(r.spiegazione)")
             XCTAssertEqual(r.rinomina, modo.rawValue)
-            XCTAssertEqual(try Self.albero(dest).count, 72)
+            XCTAssertEqual(try Self.albero(dest).count, 82)
         }
     }
 

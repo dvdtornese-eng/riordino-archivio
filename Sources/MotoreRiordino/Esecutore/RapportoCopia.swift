@@ -89,8 +89,11 @@ public struct ContiCopia: Codable, Sendable {
     public var visteClonate = 0
     public var visteNellIndice = 0
     public var visteDaControllare = 0
-    /// Byte dei file del programma nel risultato (Viste.html), fuori dai conti dei file.
+    /// Byte dei file del programma nel risultato (Viste.html e i file della posta), fuori dai conti dei file.
     public var byteDelProgramma: UInt64 = 0
+    /// File della posta scritti e verificati (indice, allegati estratti, Da controllare.mbox): non sono file del
+    /// backup, quindi stanno fuori dai conti «prima/dopo».
+    public var fileDellaPosta = 0
     /// Vero se ogni file ha uno e un solo esito, i file scritti hanno i byte del piano e le differenze spiegano tutto.
     public var tornano = false
 }
@@ -114,6 +117,8 @@ public struct RapportoCopia: Codable, Sendable {
     public var rinomina: String?
     /// «Viste.html» se l'indice delle viste è stato scritto.
     public var indiceViste: String?
+    /// La posta (passo 7): indice, allegati estratti, messaggi da controllare.
+    public var posta: RapportoPosta?
     /// File scritti in questo giro (gli altri erano già fatti).
     public var scrittiInQuestoGiro = ContoFileByte()
     public var file: [EsitoVoce] = []
@@ -187,6 +192,7 @@ public enum TestoCopia {
             t.append(c.tornano ? "  I conti tornano: ogni file del backup ha il suo destino."
                                : "  I CONTI NON TORNANO: qualche file non ha un destino o non è quello giusto. Non accettare il risultato.")
         }
+        t += TestoPosta.righe(r.posta)
         let daControllare = r.file.filter { $0.esito == .daControllare }
         if !daControllare.isEmpty {
             t.append("")

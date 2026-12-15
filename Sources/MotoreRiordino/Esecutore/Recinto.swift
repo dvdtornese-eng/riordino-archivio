@@ -591,6 +591,43 @@ public final class Recinto {
         try Recinto.scorri(fd: fd, componenti.joined(separator: "/"), ricevi)
     }
 
+    /// Rilegge solo un tratto di un file della destinazione (da `inizio` compreso a `fine` escluso), a pezzi: serve a
+    /// estrarre un allegato dalla mbox copiata senza rileggerla tutta (passo 7). Solo lettura, senza seguire
+    /// collegamenti; se il file è più corto del tratto, errore (il file non è quello letto prima).
+    public func leggiTratto(_ componenti: [String], da inizio: UInt64, a fine: UInt64,
+                            _ ricevi: ([UInt8]) throws -> Void) throws {
+        try Recinto.controlla(componenti)
+        guard inizio <= fine else { throw ErroreRecinto.percorsoNonValido(componenti.joined(separator: "/")) }
+        let cartella = try apriCartella(Array(componenti.dropLast()), crea: false)
+        let fd = openat(cartella.fd, componenti.last!, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            let e = errno
+            if e == ELOOP { throw ErroreRecinto.fuoriDallaDestinazione(componenti.joined(separator: "/")) }
+            throw ErroreRecinto.sistema("apro «\(componenti.joined(separator: "/"))»", e)
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else {
+            throw ErroreRecinto.fuoriDallaDestinazione(componenti.joined(separator: "/"))
+        }
+        guard UInt64(st.st_size) >= fine else {
+            throw NonCorrisponde(description: "«\(componenti.joined(separator: "/"))» è più corto di quando l'ho letto")
+        }
+        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+        var posizione = inizio
+        while posizione < fine {
+            let quanti = Int(min(UInt64(buffer.count), fine - posizione))
+            let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, quanti, off_t(posizione)) }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw ErroreRecinto.sistema("leggo «\(componenti.joined(separator: "/"))»", errno)
+            }
+            if n == 0 { throw NonCorrisponde(description: "«\(componenti.joined(separator: "/"))» è finito prima del previsto") }
+            posizione += UInt64(n)
+            try ricevi(Array(buffer[0..<n]))
+        }
+    }
+
     /// Legge un file già aperto dall'inizio alla fine, a pezzi (sul Mac senza la cache del sistema).
     static func scorri(fd: Int32, _ descrizione: String, _ ricevi: ([UInt8]) throws -> Void) throws {
         #if os(macOS)

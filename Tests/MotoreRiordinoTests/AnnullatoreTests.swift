@@ -97,8 +97,12 @@ final class AnnullatoreTests: XCTestCase {
         let copiato = try copia(try sorgente("takeout"), dest)
         XCTAssertEqual(copiato.stato, .completa, copiato.spiegazione)
         let file = try scritti(try sorgente("takeout"), dest)
+        // i file prodotti dal programma: Viste.html e i 10 della posta (indice, 8 allegati, Da controllare.mbox)
+        let posta = try XCTUnwrap(copiato.posta)
+        XCTAssertEqual(posta.prodotti.file, 10)
         let byteScritti = file.reduce(UInt64(0)) { $0 + $1.dim }
             + UInt64(try Data(contentsOf: dest.appendingPathComponent(NomiRisultato.indiceViste)).count)
+            + posta.prodotti.byte
         XCTAssertEqual(file.count, 71)
 
         // 1. anteprima: conti giusti e NIENTE cambiato, nemmeno in .riordino
@@ -106,7 +110,7 @@ final class AnnullatoreTests: XCTestCase {
         let anteprima = try annulla(dest, si: false)
         XCTAssertEqual(anteprima.stato, .anteprima, anteprima.spiegazione)
         XCTAssertEqual(anteprima.codice, 0)
-        XCTAssertEqual(anteprima.conti.conto(.daTogliere).file, 72)          // 71 file + Viste.html
+        XCTAssertEqual(anteprima.conti.conto(.daTogliere).file, 82)          // 71 file + Viste.html + 10 della posta
         XCTAssertEqual(anteprima.conti.conto(.daTogliere).byte, byteScritti)
         XCTAssertEqual(anteprima.conti.conto(.daControllare).file, 0)
         XCTAssertGreaterThan(anteprima.conti.cartelleDelProgramma, 0)
@@ -117,7 +121,7 @@ final class AnnullatoreTests: XCTestCase {
         let r = try annulla(dest, si: true)
         XCTAssertEqual(r.stato, .completo, r.spiegazione)
         XCTAssertEqual(r.codice, 0)
-        XCTAssertEqual(r.conti.conto(.tolto).file, 72)
+        XCTAssertEqual(r.conti.conto(.tolto).file, 82)
         XCTAssertEqual(r.conti.conto(.tolto).byte, byteScritti)
         XCTAssertEqual(r.conti.cartelleTolte, anteprima.conti.cartelleDelProgramma)
         XCTAssertTrue(r.cartelleRimaste.isEmpty, "\(r.cartelleRimaste)")
@@ -145,20 +149,22 @@ final class AnnullatoreTests: XCTestCase {
             XCTAssertEqual(mie.map(\.fase), [.togli, .tolto], v.a!)
             XCTAssertEqual(mie.first?.a, v.a)
         }
-        XCTAssertEqual(righe[inizio...].filter { $0.produci != nil }.map(\.fase), [.togli, .tolto])
+        let prodotti = Dictionary(grouping: righe[inizio...].filter { $0.produci != nil }, by: { $0.produci! })
+        XCTAssertEqual(prodotti.count, 11)
+        for (p, mie) in prodotti { XCTAssertEqual(mie.map(\.fase), [.togli, .tolto], p) }
 
         // 4. rilanciato: niente da fare, nulla cambia
         let dopo = try Self.tutto(dest)
         let ancora = try annulla(dest, si: false)
         XCTAssertEqual(ancora.codice, 0)
         XCTAssertEqual(ancora.conti.conto(.daTogliere).file, 0)
-        XCTAssertEqual(ancora.conti.conto(.giaTolto).file, 72)
+        XCTAssertEqual(ancora.conti.conto(.giaTolto).file, 82)
         XCTAssertTrue(ancora.spiegazione.contains("già stata annullata"), ancora.spiegazione)
         XCTAssertEqual(try Self.tutto(dest), dopo)
         let dinuovo = try annulla(dest, si: true)
         XCTAssertEqual(dinuovo.stato, .completo, dinuovo.spiegazione)
         XCTAssertEqual(dinuovo.conti.conto(.tolto).file, 0)
-        XCTAssertEqual(dinuovo.conti.conto(.giaTolto).file, 72)
+        XCTAssertEqual(dinuovo.conti.conto(.giaTolto).file, 82)
         XCTAssertEqual(dinuovo.giri, 2)
         XCTAssertEqual(try Self.fuoriDaRiordino(dest), [])
 
@@ -176,7 +182,7 @@ final class AnnullatoreTests: XCTestCase {
         XCTAssertEqual(try copia(try sorgente("takeout-estratto"), dest).stato, .completa)
         let r = try annulla(dest, si: true)
         XCTAssertEqual(r.stato, .completo, r.spiegazione)
-        XCTAssertEqual(r.conti.conto(.tolto).file, 67)                     // 66 file + Viste.html
+        XCTAssertEqual(r.conti.conto(.tolto).file, 77)                     // 66 file + Viste.html + 10 della posta
         XCTAssertEqual(try Self.fuoriDaRiordino(dest), [])
         XCTAssertTrue(FileManager.default.fileExists(atPath: dest.path))   // la cartella stessa resta
         XCTAssertEqual(try ArchivioFintoTests.impronta(base), prima)
@@ -203,7 +209,7 @@ final class AnnullatoreTests: XCTestCase {
         let r = try annulla(dest, si: true)
         XCTAssertEqual(r.stato, .completo, r.spiegazione)
         XCTAssertEqual(r.codice, 0)
-        XCTAssertEqual(r.conti.conto(.tolto).file, 72)
+        XCTAssertEqual(r.conti.conto(.tolto).file, 82)
         XCTAssertEqual(Set(r.fileEstranei), Set(["appunti.txt", "\(cartellaDelProgramma)/mio.txt",
                                                  "\(cartellaDelProgramma)/.riordino-parte-mio"]))
         XCTAssertEqual(try String(contentsOf: mio, encoding: .utf8), "mio")
@@ -245,7 +251,7 @@ final class AnnullatoreTests: XCTestCase {
         let rimasti = r.voci.filter { $0.esito == .daControllare }
         XCTAssertEqual(Set(rimasti.map(\.a)), Set([file[0].a!, file[1].a!, file[2].a!]))
         XCTAssertTrue(rimasti.allSatisfy { ($0.motivo ?? "").contains("non lo tolgo") }, "\(rimasti.map(\.motivo))")
-        XCTAssertEqual(r.conti.conto(.tolto).file, 69)
+        XCTAssertEqual(r.conti.conto(.tolto).file, 79)
         // i tre file sono ancora lì, com'erano
         XCTAssertEqual(try EsecutoreTests.sha(file: stessa), EsecutoreTests.sha(byte))
         XCTAssertEqual(try String(contentsOf: diversa, encoding: .utf8), "cambiato")
@@ -313,15 +319,19 @@ final class AnnullatoreTests: XCTestCase {
         try FileManager.default.moveItem(at: backup, to: spostato)
         let prima = try Self.tutto(dest)
 
-        // senza il backup non si toglie nessuna copia (si toglierebbe solo Viste.html, che è del programma)
+        // senza il backup non si toglie nessuna copia: si tolgono solo i file prodotti dal programma (Viste.html e
+        // quelli della posta), che si controllano con la loro impronta e non con il backup
         let r = try annulla(dest, si: true)
         XCTAssertEqual(r.codice, 7)
         XCTAssertTrue(r.problemi.contains { $0.codice == "backup-non-trovato" })
         XCTAssertEqual(r.conti.conto(.daControllare).file, 66)
-        XCTAssertEqual(r.conti.conto(.tolto).file, 1)
-        XCTAssertEqual(r.voci.first { $0.esito == .tolto }?.tipo, .prodotto)
+        XCTAssertEqual(r.conti.conto(.tolto).file, 11)
+        let tolti = r.voci.filter { $0.esito == .tolto }
+        XCTAssertTrue(tolti.allSatisfy { $0.tipo == .prodotto })
+        XCTAssertTrue(tolti.contains { $0.a == NomiRisultato.indiceViste })
+        XCTAssertTrue(tolti.contains { $0.a == "Posta/indice.csv" })
         var restano = prima
-        restano.removeValue(forKey: NomiRisultato.indiceViste)
+        for t in tolti { restano.removeValue(forKey: Percorsi.nfc(t.a)) }
         for (k, v) in try Self.tutto(dest) where !k.hasPrefix(Recinto.cartellaLavoro) {
             XCTAssertEqual(restano[k], v, k)
         }
@@ -384,14 +394,14 @@ final class AnnullatoreTests: XCTestCase {
         let fermo = try Self.tutto(dest)
         let anteprima = try annulla(dest, si: false)
         XCTAssertEqual(anteprima.conti.conto(.giaTolto).file, 6)
-        XCTAssertEqual(anteprima.conti.conto(.daTogliere).file, 66)
+        XCTAssertEqual(anteprima.conti.conto(.daTogliere).file, 76)
         XCTAssertEqual(try Self.tutto(dest), fermo)
 
         let r = try annulla(dest, si: true)
         XCTAssertEqual(r.stato, .completo, r.spiegazione)
         XCTAssertEqual(r.giri, 2)
         XCTAssertEqual(r.conti.conto(.giaTolto).file, 5)
-        XCTAssertEqual(r.conti.conto(.tolto).file, 67)
+        XCTAssertEqual(r.conti.conto(.tolto).file, 77)
         let ripreso = try XCTUnwrap(r.voci.first { $0.a == ultima.a })
         XCTAssertEqual(ripreso.esito, .tolto)
         XCTAssertTrue((ripreso.motivo ?? "").contains("ripreso"))

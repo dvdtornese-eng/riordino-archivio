@@ -1,4 +1,4 @@
-# Riordino Backup — passi 1, 2, 3, 5 e 6: l'analisi, l'anteprima, la copia nuova, l'annullamento e il riordino sul posto
+# Riordino Backup — passi 1, 2, 3, 5, 6 e 7: l'analisi, l'anteprima, la copia nuova, l'annullamento, il riordino sul posto e la posta
 
 Riordino Backup aiuterà a mettere in ordine un backup di **Google Takeout** o una copia di **iCloud Foto**.
 La spec è `analisi-sito/riordino-backup/SPEC-riordino-backup.md` (cartella del progetto). Qui ci sono il **passo 1**
@@ -7,12 +7,14 @@ in anteprima) e il **passo 3** (esegue il piano in modalità «copia nuova»: sc
 nuova, con registro, ripresa e verifica) e il **passo 5** (annulla una copia nuova: toglie dalla destinazione solo
 quello che ci ha scritto il programma, controllando ogni file) e il **passo 6** (il riordino «sul posto»: dentro il
 backup, sullo stesso disco, spostando i file e svuotando gli zip, solo con la parola di consenso; e il suo
-annullamento). Analisi e anteprima sono **solo lettura**. Anche la copia nuova e il suo annullamento, per il backup,
+annullamento) e il **passo 7** (la posta: dalla casella di Gmail, che resta intatta, un indice dei messaggi da
+aprire con Excel o Numbers e gli allegati estratti). Analisi e anteprima sono **solo lettura**. Anche la copia nuova e il suo annullamento, per il backup,
 sono solo lettura: nessun file del backup viene mai scritto, spostato, rinominato o cancellato; si scrive e si toglie
 **solo dentro la destinazione**. Solo il riordino sul posto cambia il backup, e solo dopo la parola `RIORDINA`.
 
-I numeri dei passi in questo file: 1 analisi, 2 piano e anteprima, 3 copia nuova, 5 annullamento, 6 sul posto.
-Nell'ordine di lavoro della spec (§ 18) la copia nuova è il punto (4), l'annullamento il (5) e il sul posto il (6);
+I numeri dei passi in questo file: 1 analisi, 2 piano e anteprima, 3 copia nuova, 5 annullamento, 6 sul posto,
+7 posta. Nell'ordine di lavoro della spec (§ 18) la copia nuova è il punto (4), l'annullamento il (5), il sul posto
+il (6) e la posta il (7);
 fra parentesi, più sotto, i numeri della spec.
 
 ## Passo 1: cosa fa l'analisi
@@ -447,6 +449,116 @@ guardia (`testSoloIlRecintoScrive`) controlla anche che le chiamate che danno un
 `togliZipSvuotato` e `sposta(daBackup:)` si chiamino solo dal riordino sul posto e `rimetti(da:)` solo
 dall'annullamento sul posto, e che `unlinkat` resti una chiamata sola.
 
+## Passo 7: la posta (indice e allegati)
+
+Quando nel backup c'è una casella di Gmail (il file `.mbox` di Takeout), la copia nuova e il riordino sul posto la
+mettono **intatta** in `Posta/` e, dopo averla verificata, ne ricavano (spec § 8.2, § 18 punto 7, D5):
+
+```
+Posta/
+  Tutta la posta, inclusi Spam e Cestino.mbox      la casella, così com'era (il programma la legge soltanto)
+  indice.csv                                       un messaggio per riga, da aprire con Excel o Numbers
+  Allegati/2021/2021-06-10 – Società di prova – fattura n° 12.pdf
+  Allegati/Senza data/Mittente – nome.pdf          messaggi senza una data leggibile (né Date né riga «From »)
+  Da controllare.mbox                              solo se ci sono messaggi illeggibili: copiati così come sono
+```
+
+Il codice è in `Sources/MotoreRiordino/Posta/` (`LettoreMbox.swift` il lettore, `DecodifichePosta.swift` righe,
+base64 e quoted-printable, `TestiPosta.swift` charset, RFC 2047 e RFC 2231, `DatePosta.swift` le date) e in
+`Sources/MotoreRiordino/Esecutore/LavoroPosta.swift` (indice, allegati, rapporto).
+
+**Sempre a pezzi.** Una casella può pesare decine di GB: non si carica mai. Si legge a pezzi da 256 KB; una riga più
+lunga di 1 MB (un allegato base64 tutto su una riga) si consegna a pezzi; base64 e quoted-printable si decodificano
+a pezzi. Una prima lettura scrive l'indice riga per riga e annota, per ogni allegato, il suo tratto nella casella, la
+codifica, la dimensione e l'impronta SHA-256 dei byte decodificati; poi ogni allegato **diverso** si estrae
+rileggendo solo il suo tratto. Misurato (build ottimizzata, GitHub Actions): una casella finta di 400 MB si copia in
+circa 25 secondi con 30-75 MB di memoria su Linux, in circa 21 secondi con 20 MB sul Mac; con una casella vera la
+velocità dipende dal disco (l'impronta SHA-256 di ogni byte, letto e scritto, è il costo maggiore). Sul Mac i pezzi
+letti con `FileHandle` restavano nella riserva «autorelease» di Foundation fino alla fine (la stessa copia arrivava a
+1,2 GB, anche per l'analisi e per i file grandi dei passi precedenti): ora la riserva si svuota a ogni pezzo
+(`senzaAccumulo`, in `LettoreContenuti.swift`).
+
+**Dove comincia un messaggio.** Una riga `From …` con una data (`From 1234@xxx Sat May 04 10:00:00 +0000 2019`)
+**seguita** da una riga che sembra un'intestazione (`Nome: valore`). Una riga «From » nel testo senza questi due
+segni non spezza il messaggio. Righe con LF o CRLF, anche mescolate; le righe protette `>From ` (e `>>From `) perdono
+un `>` nel testo e negli allegati non base64 (lettura mboxrd; vedi [DA VERIFICARE]). La stessa regola vale per
+contare i messaggi nell'analisi (`ContatorePosta`).
+
+**Cosa va nell'indice** (`indice.csv`, colonne in `IndiceCSV.colonne`, `LavoroPosta.swift`):
+
+| Colonna | Cosa contiene |
+|---|---|
+| Data | data del messaggio nel fuso del riordino (`AAAA-MM-GG hh:mm:ss`); dall'intestazione `Date`, se manca o non si legge dalla riga «From » (detto nelle Note) |
+| Da, A, Cc | mittente e destinatari, decodificati (RFC 2047) |
+| Oggetto | decodificato (RFC 2047: UTF-8, ISO-8859-1/15, Windows-1252 e gli altri charset che Foundation conosce) |
+| Etichette | `X-Gmail-Labels`, una per riga della cella (le virgolette di Gmail rispettate) |
+| Allegati | quanti allegati ha il messaggio |
+| File allegati | i file in `Posta/`, uno per riga della cella (`Allegati/2020/…`); un allegato identico a uno già estratto punta allo stesso file |
+| Messaggio-ID | `Message-ID` |
+| Conversazione | `X-GM-THRID` |
+| Dimensione, Posizione | byte del messaggio e posizione nella casella (dalla sua riga «From »): per ritrovarlo |
+| File mbox | la casella nel risultato (con più caselle, quella del messaggio) |
+| Note | quello che non è andato liscio: charset sconosciuto (testo lasciato com'era), data dalla riga «From », allegato non decodificabile, parti piccole non estratte, messaggio in «Da controllare.mbox» |
+
+[PROPOSTA] Formato pensato per Excel e Numbers in italiano: UTF-8 con BOM, separatore `;`, righe CRLF, virgolette
+come RFC 4180 (una cella con `;`, `"`, a capo o spazi ai lati va fra virgolette, le virgolette raddoppiate); più
+valori in una cella su righe diverse; un apostrofo davanti alle celle di testo che cominciano con `=`, `+`, `-` o `@`
+(non diventano formule); i caratteri di controllo diventano spazi. Un testo che non si decodifica resta com'era
+(i byte letti come Windows-1252) e la nota lo dice.
+
+**Gli allegati.** Le parti multipart si seguono anche annidate; base64 e quoted-printable; i nomi da
+`Content-Disposition` (`filename`) o da `Content-Type` (`name`), con RFC 2231 (anche spezzati in più pezzi e con il
+charset) e RFC 2047 (anche fra virgolette). È un allegato: una parte con `Content-Disposition: attachment` o con un
+nome; un messaggio inoltrato (`message/rfc822`), salvato come `messaggio inoltrato.eml`. Il testo senza nome è il
+corpo del messaggio. [PROPOSTA] Le altre parti senza nome (immagini nel testo, loghi delle firme) si estraggono solo
+da **10 KB** in su (`LettoreMbox.sogliaSenzaNome`), con un nome dato dal programma (`allegato.png`); le più piccole
+restano nella casella, contate nel rapporto e scritte nelle Note.
+
+Nome di ogni file: `Posta/Allegati/<AAAA>/<AAAA-MM-GG> – <mittente> – <nome>`, con l'anno e il giorno della data del
+messaggio nel fuso del riordino (senza data: `Posta/Allegati/Senza data/<mittente> – <nome>`); il mittente è il nome
+(o l'indirizzo) di `From`, al massimo 40 caratteri. I caratteri di controllo diventano `_`; `/`, `:` e gli altri
+caratteri vietati si rendono sicuri come per tutti gli altri file (`NomiSicuri`, anche con i nomi compatibili per i
+dischi exFAT/FAT); i nomi uguali prendono « (2)», « (3)»… come nel Pianificatore (`Riservatore`), senza mai prendere
+un nome del piano, delle viste o degli altri file prodotti. Gli allegati **identici** (stessa SHA-256) si scrivono una
+volta sola, con il nome della prima volta: le righe dell'indice puntano tutte a quel file. La data di modifica di ogni
+allegato è la data del messaggio; quella di `indice.csv` e di `Da controllare.mbox` è quella della casella: due
+riordini dello stesso backup danno gli stessi file, date comprese.
+
+**I messaggi illeggibili** (intestazioni che non finiscono, un allegato base64 rotto, byte prima del primo messaggio)
+non si scartano mai: si copiano così come sono in `Posta/Da controllare.mbox` e restano nella casella; l'indice ha la
+loro riga (quando c'è) con la nota. Sono un **avviso** nel rapporto, non un errore (il codice resta 0).
+
+**File prodotti, registro e annullamento.** Indice, allegati e `Da controllare.mbox` sono file «prodotti» come
+`Viste.html`: si scrivono solo attraverso il Recinto (temporaneo, SHA-256 mentre si scrive, rinomina esclusiva), con
+le loro righe nel registro (`intento` → `fatto` → `verificato`, chiave `produci` = il percorso). Per l'indice e per
+`Da controllare.mbox` l'impronta si conosce solo alla fine: una seconda riga `intento` con la SHA-256 va sul disco
+**prima** di dare il nome al file. L'elenco degli allegati si salva in `.riordino/posta.json`, così una ripresa non
+rilegge tutta la casella (se manca, la rilegge senza scrivere e confronta le impronte). La verifica finale rilegge
+ogni file della posta; uno cambiato o mancante è «da controllare» (codice 7). L'annullamento li toglie come gli altri
+file del programma, solo se l'impronta registrata torna (uno cambiato dall'utente resta, codice 7); la casella torna
+nel backup (sul posto) o resta dov'è (copia nuova): non viene mai cambiata.
+
+**Anteprima e conti.** Il numero dei messaggi viene dall'analisi (che legge già la casella per contarli); gli
+allegati non si contano nell'anteprima (servirebbe una lettura intera): «si contano durante la copia». Il rapporto
+(JSON e parole) ha la sezione «Posta»: caselle, messaggi, allegati (trovati, file diversi, doppioni, non
+decodificati, piccoli non estratti), illeggibili e i file della posta scritti e verificati; i conti della copia hanno
+`fileDellaPosta` (i byte stanno in `byteDelProgramma`).
+
+**Le prove** (`PostaTests.swift`): RFC 2047 (charset, parole spezzate, charset sconosciuto), RFC 2231, base64 e
+quoted-printable a pezzi, le date, le righe protette, le celle del CSV; la casella dell'archivio finto letta a pezzi
+di ogni grandezza (stessi messaggi); una casella generata di 32 MB (con `RIORDINO_POSTA_MB` anche di più) con un
+allegato base64 su una riga sola di 24 MB: in memoria mai più di un pezzo di riga, impronte giuste; nella copia: numero dei
+messaggi, ogni campo dell'indice riletto con un lettore CSV indipendente, allegati identici byte per byte, doppioni
+scritti una volta, `Da controllare.mbox` uguale ai byte dei messaggi illeggibili, le date; i nomi compatibili;
+interruzioni a ogni punto della posta e ripresa (anche senza `posta.json`) con lo stesso risultato; un file della
+posta cambiato (codice 7); l'annullamento in copia nuova e sul posto (via indice e allegati, la casella resta o torna
+identica, un allegato cambiato dall'utente resta) e il backup intatto. L'archivio finto ha 8 messaggi apposta
+difficili (CRLF, latin-1, multipart annidati, nomi RFC 2231 e 2047, un nome con `../` e `:`, doppioni, un messaggio
+inoltrato, un oggetto in un charset sconosciuto, un messaggio senza Date, un base64 rotto, intestazioni troncate).
+Nella CI: `prove/controlla-posta.py` confronta indice e allegati con il modulo `email` di Python, e
+`prove/crea-mbox-grande.py` con `prove/prova-mbox-grande.py` copiano una casella finta di 400 MB con la build
+ottimizzata, misurando la memoria (sotto 150 MB), su Linux e sul Mac.
+
 ## Codici di uscita
 
 | Codice | `analizza` | `anteprima` | `copia` | `annulla` |
@@ -458,7 +570,7 @@ dall'annullamento sul posto, e che `unlinkat` resti una chiamata sola.
 | 4 | — | copia di iCloud Foto: riconosciuta, ma il riordino arriva al passo 8 | come `anteprima` (non si scrive niente) | — |
 | 5 | — | lo spazio libero sulla destinazione non basta (se vale anche 1, vince 1) | spazio che non basta prima di cominciare (non si scrive niente), oppure disco pieno durante il lavoro (si riprende rilanciando) | — |
 | 6 | — | — | fermata di prova (`--prova`) | fermata di prova (`--prova`) |
-| 7 | — | — | finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto) | finito, ma alcuni file scritti dal programma restano (cambiati dopo la copia, originale sparito o cambiato nel backup, collegamento al loro posto): elenco con il motivo; senza `--si`: resterebbero |
+| 7 | — | — | finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto), anche file della posta (indice o allegati) non verificati; i messaggi illeggibili **non** danno 7: sono copiati in `Posta/Da controllare.mbox` e detti fra gli avvisi | finito, ma alcuni file scritti dal programma restano (cambiati dopo la copia, originale sparito o cambiato nel backup, collegamento al loro posto): elenco con il motivo; senza `--si`: resterebbero |
 
 Il riordino sul posto e il suo annullamento:
 
@@ -487,6 +599,12 @@ swift run riordino anteprima /tmp/archivio-finto/takeout --fuso Europe/Rome     
 swift run riordino anteprima /tmp/archivio-finto/takeout --destinazione /tmp/nuova --json   # il piano completo
 swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/risultato           # la copia nuova
 cat /tmp/risultato/.riordino/rapporto.txt                                                    # il rapporto
+ls -R /tmp/risultato/Posta                          # la casella intatta, indice.csv, Allegati/, Da controllare.mbox
+# posta: controllo indipendente con Python, e una casella finta grande (build ottimizzata, memoria misurata)
+python3 -I prove/controlla-posta.py "/tmp/archivio-finto/takeout-estratto/Takeout/Posta/Tutta la posta, inclusi Spam e Cestino.mbox" \
+  /tmp/risultato /tmp/risultato/.riordino/rapporto.json
+python3 -I prove/crea-mbox-grande.py /tmp/posta-grande 400
+swift build -c release && python3 -I prove/prova-mbox-grande.py /tmp/posta-grande "$(swift build -c release --show-bin-path)/riordino" 150
 # interruzione e ripresa:
 swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/ripresa --prova 10  # si ferma: codice 6
 swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/ripresa             # riprende: codice 0
@@ -518,7 +636,10 @@ posto, sempre su copie dell'archivio finto in `/tmp`: anteprima che non cambia n
 (parola sbagliata, destinazione fuori dal backup o non figlia), riordino fermato con `--prova` e ripreso, il registro
 (consenso prima di ogni mossa, `togli` prima di `tolto`), l'analisi dopo, l'annullamento (anteprima che non cambia
 nulla, poi ogni file degli zip tolti identico in `Takeout ripristinato`), i file sciolti spostati con lo stesso numero
-di file e tornati identici, e l'archivio finto originale intatto; sul Mac lo stesso con `RENAME_EXCL`.
+di file e tornati identici, e l'archivio finto originale intatto; sul Mac lo stesso con `RENAME_EXCL`. Per la
+posta, su Linux e sul Mac: indice e allegati della copia controllati con il modulo `email` di Python
+(`prove/controlla-posta.py`), e una casella finta di 400 MB copiata con la build ottimizzata sotto i 150 MB di
+memoria, con gli allegati attesi, poi annullata (`prove/crea-mbox-grande.py`, `prove/prova-mbox-grande.py`).
 
 Le prove della copia (`EsecutoreTests.swift`, `RecintoTests.swift`): tutti i file copiati e verificati con la SHA-256
 dell'originale e le date di modifica; il backup identico byte per byte; i conti che tornano; il registro ben fatto;
@@ -547,7 +668,8 @@ e Drive), i nomi doppi, le foto senza data, gli album come viste, Drive con le s
 il fuso orario, i nomi compatibili, la destinazione (dentro il backup, non vuota, un file, che non esiste), lo stesso
 piano due volte, uno zip con percorsi `..` e `/`, le date nei nomi, l'impronta SHA-256 (vettori ufficiali) e che
 **backup e destinazione restino identici** byte per byte (la destinazione che non esiste non viene creata).
-Se cambi `crea-archivio-finto.py`, aggiorna `ArchivioFintoTests.swift` e `PianificatoreTests.swift`.
+Se cambi `crea-archivio-finto.py`, aggiorna `ArchivioFintoTests.swift` e `PianificatoreTests.swift` (e, per la posta,
+`PostaTests.swift`, `prove/controlla-posta.py` e i conti della CI).
 
 ## Com'è fatto
 
@@ -558,6 +680,8 @@ Sources/MotoreRiordino/
   Zip/                         lettore di zip scritto da zero (APPNOTE), solo lettura
   Inventario/                  inventario della cartella, sequenza delle parti, tipi di file
   Riconoscitore/               riconoscimento dal contenuto, lettori di JSON, CSV e mbox
+  Posta/                       la posta (passo 7): LettoreMbox (a pezzi, MIME), DecodifichePosta (righe, base64,
+                               quoted-printable), TestiPosta (charset, RFC 2047, RFC 2231), DatePosta
   Abbinatore/                  foto ↔ file di dati JSON di Google Foto
   Analisi/                     analisi completa e scheda in italiano
   Impronte/                    SHA-256 scritta da zero (su Linux non c'è CryptoKit)
@@ -566,12 +690,14 @@ Sources/MotoreRiordino/
   Esecutore/                   la copia nuova: Recinto (l'unico che scrive e sposta), RimozioneControllata
                                (l'unica che toglie), Registro, Esecutore, Verificatore, IndiceViste (Viste.html),
                                RapportoCopia (rapporto in JSON e parole); il riordino sul posto: SulPosto
-                               (con OrdineZip) e RapportoSulPosto
+                               (con OrdineZip) e RapportoSulPosto; LavoroPosta (indice e allegati della posta)
   Annullatore/                 l'annullamento: Annullatore, AnnullaSulPosto (annullamento del riordino sul posto)
                                e RapportoAnnullamento (rapporto in JSON e parole)
 Sources/riordino/              il comando `riordino` (analizza, anteprima, copia, sulposto, annulla)
 Tests/MotoreRiordinoTests/     prove (XCTest)
 prove/crea-archivio-finto.py   l'archivio finto (solo libreria standard di Python)
+prove/controlla-posta.py       controllo indipendente della posta di una copia (CI)
+prove/crea-mbox-grande.py      una casella finta grande, scritta a pezzi; prove/prova-mbox-grande.py la copia e misura
 ```
 
 Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della documentazione di immich-go
@@ -586,7 +712,8 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
    la sua conferma), il riordino sul posto di una cartella in iCloud Drive (oggi rifiutato) e le prove su dischi
    veri (vedi sotto). I doppioni sciolti e le cartelle vecchie vuote restano nel backup: toglierli sarebbe un passo
    in più, con il suo consenso.
-3. Posta (7): `indice.csv`, allegati, messaggi illeggibili.
+3. Della posta (7) mancano: le schermate (con il passo 9) e la prova su una casella vera da decine di GB, su un
+   disco esterno (vedi «Per il passo 7» più sotto).
 4. iCloud (8): il piano per le copie di iCloud Foto (date dai CSV, album, ricordi).
 5. Distribuzione sul Mac e pagina sul sito (9). Ora **non** c'è nessuna pagina e nessun nodo della mappa.
 6. Da aggiungere al Pianificatore: la **data dentro il file** (EXIF/QuickTime), che per la spec
@@ -603,7 +730,8 @@ sopra i 4 GB (i campi ZIP64 sono provati solo su zip piccoli costruiti dalle pro
 - I nomi italiani delle cartelle: «Google Foto», «Foto del AAAA», «Posta», «Drive» o «Il mio Drive», «Archivio»,
   «Cestino», «Bloccate». Il programma non si fida dei nomi: servono solo come indizi deboli.
 - Il nome del file mbox di Gmail e la sua variante (mboxo o mboxrd): una riga «From …» nel testo di un messaggio
-  potrebbe essere contata come un messaggio nuovo.
+  potrebbe essere contata come un messaggio nuovo. Dal passo 7 conta solo una riga «From » con la data e seguita da
+  un'intestazione, nell'analisi come nella copia (vedi «Per il passo 7»).
 - Il limite di 46 caratteri: contato in caratteri o in byte UTF-8 (qui in caratteri).
 - Il nome della cartella principale nelle copie di privacy.apple.com e la presenza di `Photo Details.csv` in ogni parte.
 
@@ -665,3 +793,27 @@ Per il passo 6:
   spazio che non basta prima di cominciare e con lo spazio per i doppioni nell'annullamento.
 - La «destinazione su un altro disco» è provata solo a mano su Linux (un disco temporaneo montato dentro il backup),
   non nelle prove automatiche.
+
+Per il passo 7 (posta):
+
+- Se Takeout scrive la casella come **mboxrd** (ogni `>From ` protetto con un `>` in più) o **mboxo** (solo le righe
+  `From `): il programma toglie un `>` (lettura mboxrd). Con la mboxo una riga che nel messaggio era davvero `>From `
+  perde il suo `>` (solo nel testo e negli allegati non base64, quasi sempre gli allegati sono base64). Da guardare in
+  un Takeout vero.
+- La forma esatta della riga `From ` di Gmail (oggi: `From <numero>@xxx <giorno> <mese> <gg> <hh:mm:ss> +0000 <anno>`)
+  e la fine delle righe (LF o CRLF: il programma accetta entrambe, anche mescolate).
+- Come Gmail scrive `X-Gmail-Labels` con virgole e virgolette nei nomi delle etichette, e in che lingua sono le
+  etichette di sistema («Posta in arrivo» o «Inbox», «Importante», «Aperto»…).
+- Il nome italiano del file della casella (nell'archivio finto «Tutta la posta, inclusi Spam e Cestino.mbox») e se,
+  sopra una certa grandezza, Takeout divide la posta in più caselle (il programma ne legge quante ce ne sono).
+- Le intestazioni scritte con byte UTF-8 «crudi» (senza RFC 2047): qui sono lette come UTF-8 se valide, altrimenti come
+  Windows-1252 con una nota.
+- [PROPOSTA] da confermare con Davide: la soglia di **10 KB** per le parti senza nome (immagini nel testo e loghi
+  delle firme non si estraggono); il formato del CSV (BOM, `;`, CRLF, l'apostrofo davanti a `=`, `+`, `-`, `@`, più
+  valori nella stessa cella su righe diverse); i nomi `Posta/Allegati/<AAAA>/<AAAA-MM-GG> – <mittente> – <nome>` e
+  `Allegati/Senza data`, il mittente tagliato a 40 caratteri; i messaggi inoltrati salvati come `.eml`; i messaggi
+  illeggibili come avviso (codice 0) e non come errore; l'allegato identico che prende il nome della prima volta.
+- Tempo su una casella vera da decine di GB e su un disco esterno: misurato solo su caselle finte (400 MB in 21-25
+  secondi con la build ottimizzata, su Linux e sul Mac di GitHub).
+- Sul Mac la riserva «autorelease» si svuota a ogni pezzo nelle letture dei file e nella posta; i cicli «file per
+  file» della copia e dell'annullamento non la svuotano: con decine di migliaia di file la memoria non è misurata.

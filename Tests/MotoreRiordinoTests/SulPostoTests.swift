@@ -466,7 +466,8 @@ final class SulPostoTests: XCTestCase {
         XCTAssertEqual(u.codice, 0)
         XCTAssertEqual(u.conti.conto(.rimesso).file, 68)
         XCTAssertEqual(u.conti.conto(.ricreato).file, 3)
-        XCTAssertEqual(u.conti.conto(.tolto).file, 4)   // i 3 file dello zip incompleto (ancora lì) e Viste.html
+        // i 3 file dello zip incompleto (ancora lì), Viste.html e i 10 file della posta
+        XCTAssertEqual(u.conti.conto(.tolto).file, 14)
         XCTAssertEqual(u.ripristino, ContestoSulPosto.nomeRipristino)
         try controllaNessunFilePerso(b, piano, contenuti)
         XCTAssertEqual(try EsecutoreTests.sha(file: b.appendingPathComponent(Self.zipIncompleto)), incompleto)

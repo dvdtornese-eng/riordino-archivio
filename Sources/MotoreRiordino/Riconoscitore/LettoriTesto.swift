@@ -125,6 +125,9 @@ public struct ContatorePosta: Sendable {
     public private(set) var conIntestazioniGmail = false
 
     private var resto: [UInt8] = []
+    /// L'anno di una riga «From » con la data, in attesa della riga dopo: apre un messaggio solo se quella sembra
+    /// un'intestazione (la stessa regola del LettoreMbox del passo 7, così l'analisi e la copia contano uguale).
+    private var sospesa: Int?
     private var inIntestazioni = false
     private var inEtichette = false
     private var valoreEtichette = ""
@@ -165,12 +168,18 @@ public struct ContatorePosta: Sendable {
     private mutating func riga(_ r: ArraySlice<UInt8>) {
         var r = r
         if r.last == 0x0D { r = r.dropLast() }
+        if let anno = sospesa {
+            sospesa = nil
+            if SeparatoreMbox.sembraIntestazione(r) {
+                chiudiEtichette()
+                messaggi += 1
+                annoDa = min(annoDa ?? anno, anno)
+                annoA = max(annoA ?? anno, anno)
+                inIntestazioni = true
+            }
+        }
         if let anno = Self.annoRigaFrom(r) {
-            chiudiEtichette()
-            messaggi += 1
-            annoDa = min(annoDa ?? anno, anno)
-            annoA = max(annoA ?? anno, anno)
-            inIntestazioni = true
+            sospesa = anno
             return
         }
         guard inIntestazioni else { return }
@@ -219,12 +228,10 @@ public struct ContatorePosta: Sendable {
     }
 
     /// «From 123@xxx Sat May 04 10:00:00 +0000 2019» → 2019. nil se la riga non apre un messaggio.
+    /// L'anno di una riga «From mittente data» (DatePosta.rigaFrom: la data alla maniera di asctime), nel tempo
+    /// universale; nil se la riga non è un separatore possibile.
     static func annoRigaFrom(_ r: ArraySlice<UInt8>) -> Int? {
-        let from: [UInt8] = Array("From ".utf8)
-        guard r.count > from.count + 4, r.prefix(from.count).elementsEqual(from) else { return nil }
-        let pezzi = r.split(separator: 0x20, omittingEmptySubsequences: true)
-        guard pezzi.count >= 3, let ultimo = pezzi.last, ultimo.count == 4,
-              ultimo.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else { return nil }
-        return Int(String(decoding: ultimo, as: UTF8.self))
+        guard let i = DatePosta.rigaFrom(r) else { return nil }
+        return DatePosta.civile(i.secondi).anno
     }
 }

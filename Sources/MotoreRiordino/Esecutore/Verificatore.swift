@@ -18,6 +18,8 @@ struct Verifica {
     var conti = ContiCopia()
     var estranei: [String] = []
     var temporanei: [String] = []
+    /// La posta (passo 7): indice, allegati, messaggi da controllare, con la verifica dei loro file.
+    var posta: RapportoPosta?
 }
 
 extension LavoroCopia {
@@ -107,6 +109,14 @@ extension LavoroCopia {
                                            aPosto: aPosto, motivo: motivo))
         }
 
+        // 3b. la posta: ogni file prodotto (indice, allegati, Da controllare.mbox) si rilegge
+        if var p = posta {
+            let (scritti, male) = verificaPosta()
+            p.prodotti = scritti
+            p.prodottiDaControllare = male
+            r.posta = p
+        }
+
         // 4. i conti (spec § 11.2)
         var c = ContiCopia()
         c.prima = piano.conti.nelBackup
@@ -137,6 +147,10 @@ extension LavoroCopia {
         c.visteNellIndice = r.viste.filter { $0.modo == .indice }.count
         c.visteDaControllare = r.viste.filter { !$0.aPosto }.count
         if indiceScritto, case .file(let d, _)? = try? recinto.tipo([NomiRisultato.indiceViste]) { c.byteDelProgramma = d }
+        if let p = r.posta {
+            c.fileDellaPosta = p.prodotti.file
+            c.byteDelProgramma += p.prodotti.byte
+        }
         let sommaFile = c.perEsito.values.reduce(0) { $0 + $1.file }
         let spiegati = Int64(c.primaSuDisco) - c.differenze.reduce(Int64(0)) { $0 + $1.byte }
         c.tornano = r.file.count == piano.file.count && sommaFile == c.prima.file
@@ -149,6 +163,9 @@ extension LavoroCopia {
         var attesi = Set(piano.file.compactMap(\.a).map(Percorsi.nfc))
         for v in piano.viste { attesi.insert(Percorsi.nfc(v.a)) }
         attesi.insert(NomiRisultato.indiceViste)
+        // i file prodotti dal programma (posta), anche quelli di un giro di prima: sono nel registro
+        for (a, k) in lettura.scritti { if case .prodotto = k { attesi.insert(Percorsi.nfc(a)) } }
+        for p in prodottiPosta { attesi.insert(Percorsi.nfc(p)) }
         if let giro = FileManager.default.enumerator(atPath: recinto.radice.path) {
             while let relativo = giro.nextObject() as? String {
                 if relativo == Recinto.cartellaLavoro { giro.skipDescendants(); continue }
@@ -170,6 +187,7 @@ extension LavoroCopia {
         let c = v.conti
         let daControllare = c.perEsito[EsitoFile.daControllare.rawValue]?.file ?? 0
         let nonFatti = c.perEsito[EsitoFile.nonFatto.rawValue]?.file ?? 0
+        let postaMale = v.posta?.prodottiDaControllare.count ?? 0
         let stato: StatoCopia
         let codice: Int32
         var spiegazione: String
@@ -183,17 +201,27 @@ extension LavoroCopia {
             codice = 1
             spiegazione = "I conti NON tornano: qualche file non ha un destino o non è quello giusto. È un errore del programma: "
                 + "non accettare il risultato."
-        } else if daControllare > 0 || nonFatti > 0 || c.visteDaControllare > 0 {
+        } else if daControllare > 0 || nonFatti > 0 || c.visteDaControllare > 0 || postaMale > 0 {
             stato = .daControllare
             codice = 7
-            spiegazione = "Copia finita, ma \(Testo.conta(daControllare + nonFatti, "file è", "file sono")) da controllare"
-                + (c.visteDaControllare > 0 ? " (e \(Testo.conta(c.visteDaControllare, "vista", "viste")))" : "")
+            var parti: [String] = []
+            if daControllare + nonFatti > 0 { parti.append(Testo.conta(daControllare + nonFatti, "file è", "file sono") + " da controllare") }
+            if c.visteDaControllare > 0 { parti.append(Testo.conta(c.visteDaControllare, "vista è", "viste sono") + " da controllare") }
+            if postaMale > 0 {
+                parti.append(Testo.conta(postaMale, "file della posta (indice o allegati) è", "file della posta (indice o allegati) sono")
+                             + " da controllare")
+            }
+            spiegazione = "Copia finita, ma " + Testo.elenco(parti)
                 + ": guarda l'elenco con il motivo. Rilanciando lo stesso comando riprovo solo quelli, senza mai "
                 + "scrivere sopra un file che c'è già."
         } else {
             stato = .completa
             codice = 0
-            spiegazione = "Copia finita: \(Testo.conta(c.dopo.file, "file scritto e verificato", "file scritti e verificati")) "
+            var scritti = Testo.conta(c.dopo.file, "file scritto e verificato", "file scritti e verificati")
+            if c.fileDellaPosta > 0 {
+                scritti += " (più " + Testo.conta(c.fileDellaPosta, "file della posta", "file della posta") + ": indice e allegati)"
+            }
+            spiegazione = "Copia finita: \(scritti) "
                 + "in «\(recinto.radice.path)». Il tuo backup originale è ancora qui: «\(piano.sorgente)». "
                 + "Il programma non l'ha toccato e non lo cancellerà."
         }
@@ -204,13 +232,14 @@ extension LavoroCopia {
         r.giri = registro.lettura.righe.filter { $0.fase == .avvio || $0.fase == .ripresa }.count
         r.rinomina = recinto.modoUsato?.rawValue
         r.indiceViste = indiceScritto ? NomiRisultato.indiceViste : nil
+        r.posta = v.posta
         r.scrittiInQuestoGiro = scrittiInQuestoGiro
         r.file = v.file
         r.viste = v.viste
         r.conti = c
         r.fileEstranei = v.estranei
         r.temporaneiRimasti = v.temporanei
-        r.problemi = problemi
+        r.problemi = problemi + TestoPosta.problemi(v.posta)
         if !v.estranei.isEmpty {
             r.problemi.append(Problema(gravita: .avviso, codice: "file-estranei", messaggio:
                 "Nel risultato ci sono \(Testo.conta(v.estranei.count, "file", "file")) che non vengono dal piano: "

@@ -410,7 +410,7 @@ final class PianificatoreTests: XCTestCase {
         XCTAssertTrue(t.contains("    Senza data/  — 1 file"))
         XCTAssertTrue(t.contains("    Album/  — 3 collegamenti"))
         XCTAssertTrue(t.contains("Posta/indice.csv"))
-        XCTAssertTrue(t.contains("Nel backup: 74 file, 50,3 KB una volta estratti."))
+        XCTAssertTrue(t.contains("Nel backup: 74 file, 71 KB una volta estratti."))
         XCTAssertTrue(t.contains("I conti tornano: ogni file del backup ha uno e un solo posto."))
         XCTAssertTrue(t.hasSuffix("Questa è solo un'anteprima: non ho scritto, spostato o cancellato nulla, né nel backup né nella destinazione.\n"))
         // un riassunto, non l'elenco di tutti i file

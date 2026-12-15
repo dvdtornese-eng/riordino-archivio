@@ -44,6 +44,8 @@ public struct OpzioniSulPosto: Sendable {
     public var margine: UInt64 = Pianificatore.margineDiLavoro
     /// Fermata di prova dopo N operazioni (spostamenti ed estrazioni) di questo giro, come se mancasse la corrente.
     public var interruzione: Interruzione?
+    /// Solo per le prove: ferma il giro durante i file della posta (passo 7).
+    public var interruzionePosta: Interruzione?
     /// Solo prove: si ferma subito prima di provare a togliere lo zip numero N+1 di questo giro.
     var fermaPrimaDelloZip: Int?
     /// Solo prove: si ferma subito dopo aver tolto lo zip numero N+1 di questo giro, prima della riga «tolto».
@@ -423,6 +425,7 @@ public enum SulPosto {
             var oe = OpzioniEsecuzione(piano: opzioni.piano)
             oe.margine = opzioni.margine
             oe.interruzione = opzioni.interruzione
+            oe.interruzionePosta = opzioni.interruzionePosta
             oe.modoRinomina = opzioni.modoRinomina
             oe.tentaCloni = opzioni.tentaCloni ?? (volume.cloni == true)
             let lavoro = LavoroCopia(piano: piano, inventario: inventario, recinto: recinto, registro: registro,
@@ -712,6 +715,9 @@ final class LavoroSulPosto {
             if lavoro.fermataPerSpazio { return }
         }
         if !piano.viste.isEmpty { try lavoro.produciIndice() }
+        if lavoro.fermataPerSpazio { return }
+        // 4. la posta: indice, allegati e messaggi illeggibili, letti dalla mbox già nel risultato (passo 7)
+        try lavoro.produciPosta()
     }
 
     private func avanza(_ v: VocePiano) {
@@ -919,6 +925,7 @@ final class LavoroSulPosto {
             .sorted { ($0.ordine ?? Int.max, $0.nome) < ($1.ordine ?? Int.max, $1.nome) }
         let tenuti = zipRapporto.filter { $0.controllato }.count
         let daFare = zipRapporto.filter { $0.esito == .daFare }.count
+        let postaMale = v.posta?.prodottiDaControllare.count ?? 0
         var spostati = ContoFileByte()
         var estratti = ContoFileByte()
         for e in v.file where e.esito == .scritto {
@@ -939,7 +946,7 @@ final class LavoroSulPosto {
             codice = 1
             spiegazione = "I conti NON tornano: qualche file non ha un destino o non è quello giusto. È un errore del programma: "
                 + "non accettare il risultato. Nessuno zip con file non verificati è stato tolto."
-        } else if daControllare > 0 || nonFatti > 0 || c.visteDaControllare > 0 || tenuti > 0 || daFare > 0 {
+        } else if daControllare > 0 || nonFatti > 0 || c.visteDaControllare > 0 || tenuti > 0 || daFare > 0 || postaMale > 0 {
             stato = .daControllare
             codice = 7
             var parti: [String] = []
@@ -947,6 +954,10 @@ final class LavoroSulPosto {
             if tenuti > 0 { parti.append(Testo.conta(tenuti, "zip non si è potuto togliere", "zip non si sono potuti togliere")) }
             if c.visteDaControllare > 0 { parti.append(Testo.conta(c.visteDaControllare, "vista è", "viste sono") + " da controllare") }
             if daFare > 0 { parti.append(Testo.conta(daFare, "zip è", "zip sono") + " ancora da svuotare") }
+            if postaMale > 0 {
+                parti.append(Testo.conta(postaMale, "file della posta (indice o allegati) è", "file della posta (indice o allegati) sono")
+                             + " da controllare")
+            }
             spiegazione = "Riordino finito, ma " + Testo.elenco(parti) + ": guarda l'elenco con il motivo. Nessun file è "
                 + "andato perso: ogni zip che contiene un file da controllare è ancora al suo posto. Rilanciando lo stesso "
                 + "comando (con --consenso \(Registro.parolaConsenso)) riprovo solo quelli."
@@ -955,6 +966,8 @@ final class LavoroSulPosto {
             codice = 0
             spiegazione = "Riordino finito: \(Testo.conta(spostati.file, "file spostato", "file spostati")) e "
                 + "\(Testo.conta(estratti.file, "file estratto", "file estratti")) dagli zip, tutti verificati, in «\(recinto.radice.path)»"
+                + ((v.posta?.prodotti.file ?? 0) > 0
+                    ? " (più " + Testo.conta(v.posta!.prodotti.file, "file della posta", "file della posta") + ": indice e allegati)" : "")
                 + (zipTolti.file > 0 ? "; \(Testo.conta(zipTolti.file, "zip svuotato è stato tolto", "zip svuotati sono stati tolti")) "
                     + "(\(Testo.byte(zipTolti.byte)) liberati)" : "") + "."
                 + (zipRapporto.contains { $0.esito == .resta } ? " Gli zip rimasti sono elencati con il motivo." : "")
@@ -969,6 +982,7 @@ final class LavoroSulPosto {
         r.giri = registro.lettura.righe.filter { $0.fase == .avvio || $0.fase == .ripresa }.count
         r.rinomina = recinto.modoUsato?.rawValue
         r.indiceViste = lavoro.indiceScritto ? NomiRisultato.indiceViste : nil
+        r.posta = v.posta
         r.fattiInQuestoGiro = lavoro.scrittiInQuestoGiro
         r.spostati = spostati
         r.estratti = estratti
@@ -982,7 +996,7 @@ final class LavoroSulPosto {
         r.spazio = spazio
         r.fileEstranei = v.estranei
         r.temporaneiRimasti = v.temporanei
-        r.problemi = lavoro.problemi
+        r.problemi = lavoro.problemi + TestoPosta.problemi(v.posta)
         if !v.estranei.isEmpty {
             r.problemi.append(Problema(gravita: .avviso, codice: "file-estranei", messaggio:
                 "Nel risultato ci sono \(Testo.conta(v.estranei.count, "file", "file")) che non vengono dal piano: non li ho toccati.",

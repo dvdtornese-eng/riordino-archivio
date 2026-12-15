@@ -114,10 +114,10 @@ final class ArchivioFintoTests: XCTestCase {
         let p = try XCTUnwrap(a.google?.posta)
         XCTAssertEqual(p.fileMbox, 1)
         XCTAssertEqual(p.conIntestazioniGmail, 1)
-        XCTAssertEqual(p.messaggi, 4)
+        XCTAssertEqual(p.messaggi, 8)
         XCTAssertEqual(p.annoDa, 2019)
         XCTAssertEqual(p.annoA, 2023)
-        XCTAssertEqual(p.etichette, 6)
+        XCTAssertEqual(p.etichette, 8)
         let d = try XCTUnwrap(a.google?.drive)
         XCTAssertEqual(d.file, 14)
         XCTAssertEqual(d.cartelle, 8)
@@ -154,7 +154,7 @@ final class ArchivioFintoTests: XCTestCase {
         XCTAssertEqual(f.abbinamento.senzaDati, 3)
         XCTAssertEqual(f.abbinamento.datiSenzaFoto, 1)
         XCTAssertEqual(a.google?.drive?.file, 11, "senza i due nomi che esistono solo negli zip")
-        XCTAssertEqual(a.google?.posta?.messaggi, 4)
+        XCTAssertEqual(a.google?.posta?.messaggi, 8)
         XCTAssertNil(codici(a)["zip-troncato"])
     }
 
@@ -248,10 +248,10 @@ final class ArchivioFintoTests: XCTestCase {
         let testo = Scheda.testo(a)
         XCTAssertTrue(testo.hasPrefix("Cosa c'è nel tuo backup\n"))
         XCTAssertTrue(testo.contains("Tipo: Google Takeout."))
-        XCTAssertTrue(testo.contains("4 zip, 54,9 KB compressi"))
+        XCTAssertTrue(testo.contains("4 zip, 69 KB compressi"))
         XCTAssertTrue(testo.contains("27 foto e 2 video, dal 2019 al 2023."))
         XCTAssertTrue(testo.contains("Manca la parte 3 (ho trovato le parti 1, 2, 4 e 5)."))
-        XCTAssertTrue(testo.contains("4 messaggi dal 2019 al 2023, 6 etichette."))
+        XCTAssertTrue(testo.contains("8 messaggi dal 2019 al 2023, 8 etichette."))
         XCTAssertTrue(testo.hasSuffix("Questa è solo un'analisi: nella cartella non ho scritto, spostato o cancellato nulla.\n"))
 
         // lo stesso archivio dà sempre lo stesso JSON

@@ -21,8 +21,15 @@ public final class LettoreContenuti {
         let url = inventario.cartella.appendingPathComponent(e.percorso)
         let h = try FileHandle(forReadingFrom: url)
         defer { try? h.close() }
-        while let d = try h.read(upToCount: 256 * 1024), !d.isEmpty {
-            if try !ricevi([UInt8](d)) { return }
+        while true {
+            // sul Mac i dati letti da FileHandle restano nella riserva «autorelease» fino alla fine del giro:
+            // senza svuotarla a ogni pezzo, un file da 400 MB letto tutto restava in memoria (misurato: 1,2 GB)
+            let pezzo = try senzaAccumulo { () -> [UInt8]? in
+                guard let d = try h.read(upToCount: 256 * 1024), !d.isEmpty else { return nil }
+                return [UInt8](d)
+            }
+            guard let p = pezzo else { return }
+            if try !ricevi(p) { return }
         }
     }
 
@@ -56,4 +63,17 @@ public final class LettoreContenuti {
         zipAperti[indice] = z
         return z
     }
+}
+
+/// Esegue `corpo` svuotando, sul Mac, la riserva «autorelease» di Foundation alla fine: i dati e le stringhe
+/// temporanee che Foundation crea (per esempio i pezzi letti da FileHandle) non restano in memoria fino alla fine
+/// del programma. Nei cicli lunghi (file da decine di GB, caselle di posta) si chiama a ogni pezzo. Su Linux non c'è
+/// la riserva: esegue `corpo` e basta.
+@inline(__always)
+func senzaAccumulo<T>(_ corpo: () throws -> T) rethrows -> T {
+    #if canImport(ObjectiveC)
+    return try autoreleasepool(invoking: corpo)
+    #else
+    return try corpo()
+    #endif
 }

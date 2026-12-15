@@ -51,6 +51,9 @@ public struct OpzioniEsecuzione: Sendable {
     /// Spazio libero da lasciare sul disco oltre ai byte da scrivere (§ 9.4: 2 GB).
     public var margine: UInt64 = Pianificatore.margineDiLavoro
     public var interruzione: Interruzione?
+    /// Solo per le prove: ferma la copia durante i file della posta (indice, allegati, Da controllare.mbox), contati
+    /// in questo giro come i file del piano.
+    public var interruzionePosta: Interruzione?
     /// Solo per le prove: obbliga un modo di rinomina.
     var modoRinomina: ModoRinomina?
     /// Solo per le prove: prova i cloni anche dove il piano dice che il disco non li sa fare (per provare il ripiego).
@@ -355,6 +358,12 @@ final class LavoroCopia {
     var confrontaOriginali = true
     /// Sul posto: quanto occupava il backup sul disco all'inizio (gli zip tolti e i file spostati non ci sono più).
     var primaSuDisco: UInt64?
+    /// Passo 7: il riassunto della posta di questo giro (nil se il backup non ha caselle di posta).
+    var posta: RapportoPosta?
+    /// Passo 7: i file della posta che il programma deve aver scritto (indice, allegati, Da controllare.mbox).
+    var prodottiPosta: [String] = []
+    /// File della posta scritti in questo giro (per le fermate di prova).
+    var prodottiInQuestoGiro = 0
 
     init(piano: Piano, inventario: Inventario, recinto: Recinto, registro: Registro, opzioni: OpzioniEsecuzione,
          avanzamento: ((Avanzamento) -> Void)?) {
@@ -398,6 +407,8 @@ final class LavoroCopia {
             if fermataPerSpazio { return }
         }
         if !piano.viste.isEmpty { try produciIndice() }
+        if fermataPerSpazio { return }
+        try produciPosta()
     }
 
     // MARK: registro

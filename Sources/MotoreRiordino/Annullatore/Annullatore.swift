@@ -305,8 +305,12 @@ final class LavoroAnnullamento {
                 sha = sf.fatto ?? sf.verificato
             }
             return AttesaRimozione(dim: dim, sha256: sha, crc: nil)
-        case .prodotto:
-            if sha == nil { sha = try shaIndiceDalPiano() }
+        case .prodotto(let p):
+            // i file della posta hanno l'impronta nell'«intento» (gli allegati prima di scrivere, l'indice e
+            // «Da controllare.mbox» in una seconda riga «intento» prima di dare il nome al file); Viste.html si rifà
+            // dal piano
+            if sha == nil { sha = s.impronta }
+            if sha == nil, p == NomiRisultato.indiceViste { sha = try shaIndiceDalPiano() }
             guard let s = sha else {
                 throw NonTolto("la copia si è fermata mentre scriveva questo file e non so com'era: non lo tolgo")
             }

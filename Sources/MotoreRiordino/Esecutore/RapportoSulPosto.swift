@@ -86,6 +86,8 @@ public struct RapportoSulPosto: Codable, Sendable {
     public var rinomina: String?
     /// «Viste.html» se l'indice delle viste è stato scritto.
     public var indiceViste: String?
+    /// La posta (passo 7): indice, allegati estratti, messaggi da controllare.
+    public var posta: RapportoPosta?
     /// File spostati o estratti in questo giro (gli altri erano già fatti).
     public var fattiInQuestoGiro = ContoFileByte()
     /// File sciolti spostati nel risultato (in tutto, verificati).
@@ -189,6 +191,7 @@ public enum TestoSulPosto {
                 t.append(c.tornano ? "  I conti tornano: ogni file del backup ha il suo destino."
                                    : "  I CONTI NON TORNANO: qualche file non ha un destino o non è quello giusto.")
             }
+            t += TestoPosta.righe(r.posta)
         }
 
         if !r.zip.isEmpty {

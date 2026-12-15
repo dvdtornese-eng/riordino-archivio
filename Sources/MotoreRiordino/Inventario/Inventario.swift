@@ -157,8 +157,7 @@ public struct Inventario: Sendable {
             if nome.hasPrefix("."), nome.lowercased().hasSuffix(".icloud") {
                 inv.segnapostoICloud.append(relativo)
                 // «.takeout-…-018.zip.icloud» è lo zip 018 non ancora scaricato: la parte c'è
-                let vero = String(nome.dropFirst().dropLast(".icloud".count))
-                if Percorsi.estensione(vero) == "zip" { inv.zipSegnaposto.append(vero) }
+                if let vero = Inventario.zipDelSegnaposto(nome) { inv.zipSegnaposto.append(vero) }
                 continue
             }
             let dimensione = (attributi[.size] as? NSNumber)?.uint64Value ?? 0
@@ -178,10 +177,40 @@ public struct Inventario: Sendable {
         for (relativo, dimensione) in zip.sorted(by: { $0.0 < $1.0 }) {
             inv.aggiungiArchivio(relativo: relativo, dimensione: dimensione)
         }
-        // le parti da contare: gli zip sul disco e quelli solo su iCloud Drive (segnaposto)
-        inv.parti = SequenzaParti.trova(nomiZip: inv.archivi.map { Percorsi.nome($0.nome) } + inv.zipSegnaposto.map { Percorsi.nome($0) })
+        // le parti da contare: gli zip sul disco e quelli solo su iCloud Drive (segnaposto). Un segnaposto rimasto
+        // accanto allo zip già scaricato non è uno zip in più: non conta due volte (niente «parte doppia» per errore).
+        let scaricati = inv.archivi.map { Percorsi.nome($0.nome) }
+        inv.zipSegnaposto = Inventario.nonScaricati(inv.zipSegnaposto, scaricati: scaricati)
+        inv.parti = SequenzaParti.trova(nomiZip: scaricati + inv.zipSegnaposto.map { Percorsi.nome($0) })
         inv.contaPercorsiDoppi()
         return inv
+    }
+
+    /// Il nome dello zip di un segnaposto di iCloud Drive («.takeout-…-018.zip.icloud» → «takeout-…-018.zip»);
+    /// nil se il segnaposto non è di uno zip.
+    static func zipDelSegnaposto(_ nome: String) -> String? {
+        guard nome.hasPrefix("."), nome.lowercased().hasSuffix(".icloud") else { return nil }
+        let vero = String(nome.dropFirst().dropLast(".icloud".count))
+        return Percorsi.estensione(vero) == "zip" ? vero : nil
+    }
+
+    /// Gli zip solo su iCloud Drive che non sono già sul disco. Il segnaposto di uno zip che c'è già (stesso nome, o la
+    /// stessa parte della stessa esportazione scaricata con un altro nome, per esempio «… (1).zip») non manca: se
+    /// contasse, il programma direbbe «parte doppia» o «zip solo su iCloud Drive» per errore.
+    static func nonScaricati(_ segnaposto: [String], scaricati: [String]) -> [String] {
+        /// La parte di un'esportazione (tipo, nome comune, totale, numero); nil se il nome non segue uno schema noto.
+        func parte(_ nome: String) -> String? {
+            guard let s = SequenzaParti.trova(nomiZip: [nome]).first, let n = s.trovate.first else { return nil }
+            return "\(s.tipo.rawValue)|\(s.prefisso.lowercased())|\(s.totaleDichiarato ?? 0)|\(n)"
+        }
+        let nomi = Set(scaricati.map { Percorsi.nfc($0).lowercased() })
+        let parti = Set(scaricati.compactMap { parte($0) })
+        return segnaposto.filter { z in
+            let nome = Percorsi.nome(z)
+            if nomi.contains(Percorsi.nfc(nome).lowercased()) { return false }
+            if let k = parte(nome), parti.contains(k) { return false }
+            return true
+        }
     }
 
     /// Vero se la cartella è un risultato del programma (copia nuova o riordino sul posto). Solo lettura.

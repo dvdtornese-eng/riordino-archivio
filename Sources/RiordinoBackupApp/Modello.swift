@@ -158,16 +158,24 @@ final class ModelloGuida: ObservableObject {
         let opzioni = opzioniPiano
         // La lettura dei doppioni può durare: si vede a che punto è e si può fermare («Annulla»), senza scrivere nulla.
         let controllo = ControlloPiano(intervallo: 0.2) { [weak self] fatti, totali in
-            DispatchQueue.main.async { self?.lettura = LetturaDoppioni(fatti: fatti, totali: totali) }
+            DispatchQueue.main.async {
+                // un avanzamento arrivato dopo la fine del calcolo non riaccende la barra
+                guard let self = self, self.controlloAnteprima != nil else { return }
+                self.lettura = LetturaDoppioni(fatti: fatti, totali: totali)
+            }
         }
         controlloAnteprima = controllo
         lettura = LetturaDoppioni(fatti: 0, totali: 0)
         inFondo("Preparo l'anteprima…", { try Servizi.pianoFinale(stato: istantanea, opzioni: opzioni, controllo: controllo) }) { [weak self] esito in
             guard let self = self else { return }
+            // Solo il calcolo più recente decide: la risposta di un calcolo vecchio non tocca quello in corso.
+            guard self.controlloAnteprima === controllo else { return }
             self.controlloAnteprima = nil
             self.lettura = nil
             if case .failure(let e) = esito, e is PianoFermato {
-                // Fermata con «Annulla»: si torna alla scelta della cartella, senza messaggi di errore.
+                // Fermata con «Annulla»: si torna al passo prima (la cartella del risultato), senza messaggi di errore.
+                // Solo se la finestra è ancora all'anteprima: altrimenti si tornerebbe indietro di un passo di troppo.
+                guard self.stato.passo == .anteprima else { return }
                 _ = self.stato.indietro()
                 return
             }

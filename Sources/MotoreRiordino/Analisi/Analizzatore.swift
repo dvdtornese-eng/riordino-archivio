@@ -648,10 +648,32 @@ struct Lavoro {
                      + "fatto da questo programma (dentro c'è .riordino/): non le conto nel backup, così niente viene "
                      + "riordinato due volte.", inventario.risultati)
         }
-        if !inventario.segnapostoICloud.isEmpty {
-            aggiungi(.avviso, "solo-online", inventario.segnapostoICloud.count,
-                     "\(Testo.conta(inventario.segnapostoICloud.count, "file è", "file sono")) solo su iCloud Drive e non sul disco: "
-                     + "li salto. Scaricali prima (clic destro → Scarica ora) se ti servono.", inventario.segnapostoICloud)
+        // Gli zip solo su iCloud Drive contano come parti presenti (niente «manca la parte»), ma non si possono leggere:
+        // lo si dice con il loro nome, perché i file di quelle parti mancheranno nel risultato.
+        let zipOnline = inventario.zipSegnaposto
+        if !zipOnline.isEmpty {
+            let nomi = zipOnline.map { "«\(Percorsi.nome($0))»" }
+            let elenco: String = nomi.count <= 5
+                ? Testo.elenco(nomi)
+                : nomi.prefix(5).joined(separator: ", ") + " e altri \(nomi.count - 5)"
+            var testo: String
+            if zipOnline.count == 1 {
+                testo = "Lo zip \(elenco) è solo su iCloud Drive, non sul disco: non lo posso leggere. "
+                testo += "Se continui, i file di quella parte mancheranno nel risultato. "
+                testo += "Scaricalo prima (clic destro → Scarica ora)."
+            } else {
+                testo = "Gli zip \(elenco) sono solo su iCloud Drive, non sul disco: non li posso leggere. "
+                testo += "Se continui, i file di quelle parti mancheranno nel risultato. "
+                testo += "Scaricali prima (clic destro → Scarica ora)."
+            }
+            aggiungi(.avviso, "zip-solo-online", zipOnline.count, testo, zipOnline)
+        }
+        // gli altri file solo su iCloud Drive (i segnaposto degli zip sono detti sopra, o lo zip è già sul disco)
+        let altriOnline = inventario.segnapostoICloud.filter { Inventario.zipDelSegnaposto(Percorsi.nome($0)) == nil }
+        if !altriOnline.isEmpty {
+            aggiungi(.avviso, "solo-online", altriOnline.count,
+                     "\(Testo.conta(altriOnline.count, "file è", "file sono")) solo su iCloud Drive e non sul disco: "
+                     + "li salto. Scaricali prima (clic destro → Scarica ora) se ti servono.", altriOnline)
         }
 
         // foto di Google

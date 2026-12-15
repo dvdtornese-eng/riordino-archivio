@@ -192,7 +192,10 @@ struct InCorsoConAnnulla: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            // Esc ferma il calcolo («Indietro», che usa anche lui Esc, è spento mentre si lavora)
             Button("Annulla", action: annulla)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityHint("Ferma la preparazione dell'anteprima e torna al passo prima. Non si scrive nulla.")
         }
     }
 }

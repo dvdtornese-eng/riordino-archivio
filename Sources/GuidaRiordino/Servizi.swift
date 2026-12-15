@@ -27,18 +27,25 @@ public enum Servizi {
         return ContiModi(pianoCopia: piano, sulPosto: anteprima)
     }
 
-    /// Passo 5: il piano con la destinazione scelta. Si rifà solo se la cartella non è quella dei conti del passo 3
-    /// (sul posto la cartella è sempre quella: l'albero è lo stesso).
+    /// Passo 5: il piano dell'anteprima. Si rifà sempre, anche sul posto: il piano dei conti (passo 3) è «solo stima»
+    /// (senza la lettura dei doppioni) e non si riusa.
+    /// Copia nuova: il piano con la destinazione scelta (così l'anteprima dice se la cartella va bene e se lo spazio basta).
+    /// Sul posto: il piano come lo fa il riordino sul posto, senza destinazione e con i nomi compatibili del disco del
+    /// backup; la cartella «Riordinato» sta dentro il backup apposta e lo spazio lo dicono i conti del passo 3.
     /// Con `controllo` la finestra vede l'avanzamento della lettura e può fermare il calcolo («Annulla»): in quel caso
     /// il calcolo lancia `PianoFermato` e non resta niente di scritto.
     public static func pianoFinale(stato: StatoGuida, opzioni: OpzioniPiano = OpzioniPiano(),
                                    controllo: ControlloPiano? = nil) throws -> Piano? {
         guard let backup = stato.backup, let destinazione = stato.destinazione else { return nil }
-        // Il piano dei conti (passo 3) è «solo stima» e non si riusa: qui si rifà il piano vero, con i doppioni.
         var o = opzioni
-        o.destinazione = destinazione
         o.controllo = controllo
-        return try Pianificatore.pianifica(cartella: backup, opzioni: o)
+        switch stato.modo {
+        case .copiaNuova:
+            o.destinazione = destinazione
+            return try Pianificatore.pianifica(cartella: backup, opzioni: o)
+        case .sulPosto:
+            return try SulPosto.pianoAnteprima(backup: backup, opzioni: o)
+        }
     }
 }
 

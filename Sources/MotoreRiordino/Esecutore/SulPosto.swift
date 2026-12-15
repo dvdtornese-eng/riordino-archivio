@@ -185,6 +185,20 @@ public enum SulPosto {
         ]
     }
 
+    /// Il piano dell'anteprima «Sul posto» (passo 5 della finestra), fatto come lo fa `riordina` quando comincia un
+    /// riordino nuovo: SENZA destinazione (il risultato sta dentro il backup apposta, non è un problema) e con i nomi
+    /// compatibili se il disco del backup li vuole (exFAT, FAT, NTFS). Così l'anteprima non mostra gli avvisi della
+    /// copia nuova («destinazione dentro il backup», «spazio insufficiente»): lo spazio sul posto lo dicono i conti.
+    /// SOLO LETTURA. Con `opzioni.controllo` si può fermare: in quel caso lancia `PianoFermato`.
+    public static func pianoAnteprima(backup: URL, opzioni: OpzioniPiano) throws -> Piano {
+        let b = EsameDestinazione.risolvi(backup)
+        var o = opzioni
+        o.destinazione = nil
+        let tipoVolume = EsameDestinazione.volume(di: b).tipo
+        o.nomiCompatibili = o.nomiCompatibili ?? EsameDestinazione.vuoleNomiCompatibili(tipoVolume)
+        return try Pianificatore.pianifica(cartella: b, opzioni: o)
+    }
+
     /// Riordina sul posto il backup in `cartella`, con il risultato in `opzioni.piano.destinazione` (o riprende il
     /// riordino cominciato lì). Senza la parola di consenso è un'ANTEPRIMA: non si tocca nulla.
     /// Lancia `InterruzioneSimulata` solo se le opzioni lo chiedono (prove).

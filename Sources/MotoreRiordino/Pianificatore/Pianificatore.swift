@@ -22,12 +22,20 @@ public enum Pianificatore {
     /// Il piano e l'inventario da cui è nato: la voce `n` del piano è l'elemento `n - 1` dell'inventario
     /// (l'Esecutore legge da lì i byte di ogni file).
     static func pianificaConInventario(cartella: URL, opzioni: OpzioniPiano) throws -> (piano: Piano, inventario: Inventario) {
+        // «Annulla» si guarda anche fra una fase e l'altra, non solo mentre si leggono i possibili doppioni: un backup
+        // senza doppioni (o con i CRC già scritti negli zip) potrebbe non leggere nessun file e non fermarsi mai.
+        func fermaSeChiesto() throws {
+            if opzioni.controllo?.fermatoChiesto == true { throw PianoFermato() }
+        }
         let inventario = try Inventario.crea(cartella: cartella)
+        try fermaSeChiesto()
         var lavoro = Lavoro(inventario: inventario, opzioni: opzioni.analisi)
         let analisi = lavoro.esegui()
+        try fermaSeChiesto()
         var p = Pianificazione(lavoro: lavoro, analisi: analisi, opzioni: opzioni)
         let piano = p.piano()
         if p.fermato { throw PianoFermato() }
+        try fermaSeChiesto()
         return (piano, inventario)
     }
 
@@ -120,7 +128,8 @@ struct Pianificazione {
     /// iCloud: i problemi trovati facendo il piano (date illeggibili, album ambigui, foto nascoste…).
     var problemiICloud: [Problema] = []
     var letturaFallita: [String] = []
-    /// Byte che si potrebbero leggere per i doppioni (stima alta) e byte letti finora: per la barra di avanzamento.
+    /// Byte che si potrebbero leggere per i doppioni (stima alta, calcolata una volta sola prima di leggere: così la
+    /// barra non torna indietro) e byte letti finora, CRC dei file sciolti compresi: per la barra di avanzamento.
     var daLeggere: UInt64 = 0
     var letti: UInt64 = 0
     /// La persona ha chiesto di fermarsi: da qui in poi non si legge più nulla.
@@ -152,7 +161,10 @@ struct Pianificazione {
             let servizi = lavoro.serviziGoogle()
             let foto = servizi.foto.map { lavoro.classificaFoto(indici: servizi.perServizio[$0]!) }
             proponi(servizi: servizi, foto: foto)
-            if !opzioni.soloStima { cercaDoppioniPerContenuto() }   // legge i contenuti: non nei conti veloci
+            if !opzioni.soloStima {   // legge i contenuti: non nei conti veloci
+                iniziaLettura()
+                cercaDoppioniPerContenuto()
+            }
             collocaMetadati()
             if !opzioni.soloStima { cercaDoppioniNelloStessoPosto() }
             // file che nasceranno nei passi successivi: i loro nomi si tengono liberi
@@ -162,7 +174,10 @@ struct Pianificazione {
         } else {
             // iCloud Foto (procedura A, PianificatoreICloud.swift)
             proponiICloud()
-            if !opzioni.soloStima { cercaDoppioniPerContenuto() }   // legge i contenuti: non nei conti veloci
+            if !opzioni.soloStima {   // legge i contenuti: non nei conti veloci
+                iniziaLettura()
+                cercaDoppioniPerContenuto()
+            }
             collocaMetadatiICloud()
             if !opzioni.soloStima { cercaDoppioniNelloStessoPosto() }
             produrre = daProdurre(posta: nil)
@@ -472,12 +487,53 @@ struct Pianificazione {
             < (y.area, y.senzaData, y.rango, y.origine, y.archivio, y.indice)
     }
 
-    /// Foto, video e file di Drive: doppioni per contenuto, anche fra cartelle diverse (mai i file vuoti).
-    mutating func cercaDoppioniPerContenuto() {
-        let perContenuto = elementi.indices.filter {
+    /// I file che si confrontano per contenuto: foto, video e file di Drive con un posto (mai i file vuoti).
+    func candidatiPerContenuto() -> [Int] {
+        elementi.indices.filter {
             proposte[$0].confrontaContenuto && proposte[$0].percorso != nil && elementi[$0].dimensione > 0
         }
-        segnaUguali(perContenuto)
+    }
+
+    /// Tutti gli altri file con un posto: sono doppioni solo se vanno nello stesso posto del risultato.
+    /// (L'elenco non cambia dopo i doppioni per contenuto: si sposta solo il posto dei file di dati.)
+    func candidatiNelloStessoPosto() -> [Int] {
+        elementi.indices.filter { !proposte[$0].confrontaContenuto && proposte[$0].percorso != nil }
+    }
+
+    /// Foto, video e file di Drive: doppioni per contenuto, anche fra cartelle diverse (mai i file vuoti).
+    mutating func cercaDoppioniPerContenuto() {
+        segnaUguali(candidatiPerContenuto())
+    }
+
+    /// Prima di leggere il primo byte: il totale della barra (poi non cambia più) e un primo avanzamento a zero.
+    mutating func iniziaLettura() {
+        daLeggere = stimaDaLeggere()
+        if daLeggere > 0 { opzioni.controllo?.progresso(letti: 0, daLeggere: daLeggere) }
+    }
+
+    /// Stima alta dei byte che la ricerca dei doppioni può leggere, calcolata PRIMA di cominciare: così il totale della
+    /// barra resta fermo e la barra non torna mai indietro. Si legge solo un file che ha almeno un altro file della
+    /// stessa dimensione: un file sciolto si legge due volte (CRC e impronta), quello di uno zip una (il CRC è già
+    /// nell'elenco dello zip). Per gli altri file (fase «nello stesso posto») il posto dei file di dati delle foto si
+    /// decide solo dopo i doppioni per contenuto: qui basta un file della stessa dimensione, ovunque vada (stima alta).
+    func stimaDaLeggere() -> UInt64 {
+        // somme che si fermano al massimo: uno zip rovinato può dichiarare dimensioni enormi
+        func somma(_ a: UInt64, _ b: UInt64) -> UInt64 {
+            let (r, oltre) = a.addingReportingOverflow(b)
+            return oltre ? UInt64.max : r
+        }
+        func costo(_ k: Int) -> UInt64 {
+            let e = elementi[k]
+            return e.crc == nil ? somma(e.dimensione, e.dimensione) : e.dimensione
+        }
+        func stima(_ indici: [Int]) -> UInt64 {
+            var totale: UInt64 = 0
+            for gruppo in Dictionary(grouping: indici, by: { elementi[$0].dimensione }).values where gruppo.count > 1 {
+                for k in gruppo { totale = somma(totale, costo(k)) }
+            }
+            return totale
+        }
+        return somma(stima(candidatiPerContenuto()), stima(candidatiNelloStessoPosto()))
     }
 
     /// Il file di dati di una foto va in Foto/.metadati con lo stesso percorso relativo della foto
@@ -502,8 +558,7 @@ struct Pianificazione {
     /// Tutti gli altri file: doppioni solo se vanno nello stesso posto del risultato con lo stesso contenuto
     /// (per esempio lo stesso file in due zip).
     mutating func cercaDoppioniNelloStessoPosto() {
-        let altri = elementi.indices.filter { !proposte[$0].confrontaContenuto && proposte[$0].percorso != nil }
-        let perPosto = Dictionary(grouping: altri, by: { NomiSicuri.chiave(proposte[$0].percorso!) })
+        let perPosto = Dictionary(grouping: candidatiNelloStessoPosto(), by: { NomiSicuri.chiave(proposte[$0].percorso!) })
         for chiave in perPosto.keys.sorted() where perPosto[chiave]!.count > 1 {
             segnaUguali(perPosto[chiave]!)
         }
@@ -511,11 +566,8 @@ struct Pianificazione {
 
     /// Fra questi file trova quelli identici (dimensione → CRC-32 → SHA-256) e segna i doppioni.
     mutating func segnaUguali(_ indici: [Int]) {
+        // il totale da leggere per la barra è già calcolato (stimaDaLeggere), prima di cominciare
         let perDimensione = Dictionary(grouping: indici, by: { elementi[$0].dimensione })
-        // stima alta di quanto si leggerà: solo i file che hanno almeno un file della stessa dimensione
-        for gruppo in perDimensione.values where gruppo.count > 1 {
-            daLeggere += gruppo.reduce(UInt64(0)) { $0 + elementi[$1].dimensione }
-        }
         for dimensione in perDimensione.keys.sorted() {
             let stessi = perDimensione[dimensione]!
             guard stessi.count > 1 else { continue }
@@ -548,34 +600,62 @@ struct Pianificazione {
         return fermato
     }
 
+    /// CRC-32 del file `k`: per i file degli zip è già nell'elenco; per i file sciolti si legge il file (e si conta
+    /// nella barra). Nil se la lettura fallisce o se la persona chiede di fermarsi (anche a metà del file).
     mutating func crc(_ k: Int) -> UInt32? {
         if let c = elementi[k].crc ?? crcCalcolati[k] { return c }
         if fermaSeRichiesto() { return nil }
-        do {
-            let c = try lavoro.lettore.crc(elementi[k])
-            crcCalcolati[k] = c
-            return c
-        } catch {
-            letturaFallita.append(elementi[k].percorsoNFC)
-            return nil
-        }
+        var calcolo = CalcoloCRC()
+        guard leggiFermabile(k, { calcolo.aggiungi($0) }) else { return nil }
+        let c = calcolo.valore
+        crcCalcolati[k] = c
+        contaLetti(k)
+        return c
     }
 
+    /// Impronta SHA-256 del file `k`. Nil se la lettura fallisce o se la persona chiede di fermarsi: un'impronta letta
+    /// a metà non si salva mai (non è l'impronta del file).
     mutating func impronta(_ k: Int) -> String? {
         if let h = impronte[k] { return h }
         if fermaSeRichiesto() { return nil }
         var sha = SHA256()
-        do {
-            try lavoro.lettore.scorri(elementi[k]) { sha.aggiungi($0); return true }
-        } catch {
-            letturaFallita.append(elementi[k].percorsoNFC)
-            return nil
-        }
+        guard leggiFermabile(k, { sha.aggiungi($0) }) else { return nil }
         let h = SHA256.esadecimale(impronta: sha.fine())
         impronte[k] = h
+        contaLetti(k)
+        return h
+    }
+
+    /// Legge tutto il file `k` a pezzi, guardando fra un pezzo e l'altro se la persona ha chiesto di fermarsi.
+    /// Vero solo se il file è stato letto tutto; falso se la lettura è fallita (il file va fra le letture fallite) o se
+    /// ci si è fermati a metà (da qui in poi il piano non legge più nulla).
+    mutating func leggiFermabile(_ k: Int, _ ricevi: ([UInt8]) -> Void) -> Bool {
+        let controllo = opzioni.controllo
+        var interrotto = false
+        do {
+            try lavoro.lettore.scorri(elementi[k]) { pezzo in
+                if controllo?.fermatoChiesto == true {
+                    interrotto = true
+                    return false
+                }
+                ricevi(pezzo)
+                return true
+            }
+        } catch {
+            letturaFallita.append(elementi[k].percorsoNFC)
+            return false
+        }
+        if interrotto {
+            fermato = true
+            return false
+        }
+        return true
+    }
+
+    /// Un file letto tutto (CRC o impronta): avanti la barra.
+    mutating func contaLetti(_ k: Int) {
         letti += elementi[k].dimensione
         opzioni.controllo?.progresso(letti: letti, daLeggere: daLeggere)
-        return h
     }
 
     // MARK: - viste (D4: collegamenti, mai copie)

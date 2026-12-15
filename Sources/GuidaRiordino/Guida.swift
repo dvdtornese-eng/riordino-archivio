@@ -156,7 +156,8 @@ public struct ContiModi: Sendable {
     /// Sul posto si può scegliere: l'anteprima è pronta e lo spazio basta.
     public var sulPostoPossibile: Bool { sulPosto.stato == .anteprima && sulPosto.spazio?.basta == true }
 
-    /// Lo spazio per la copia nuova non basta sul disco proposto (la persona può ancora sceglierne un altro).
+    /// Lo spazio per la copia nuova potrebbe non bastare sul disco proposto (la persona può ancora sceglierne un altro).
+    /// È una stima alta: i conti veloci non cercano i doppioni, che poi non si copiano.
     public var copiaNonBastaSulDiscoProposto: Bool { pianoCopia.spazio.basta == false }
 
     /// Perché sul posto non si può, in parole semplici; nil se si può.
@@ -175,7 +176,9 @@ public struct ContiModi: Sendable {
             + "(i file da scrivere più \(Testo.byte(s.margine)) di margine)."
         if let libero = s.libero {
             t += " Sul disco proposto ce ne sono \(Testo.byte(libero))"
-            t += s.basta == false ? ": non bastano, scegli un altro disco al passo dopo." : "."
+            t += s.basta == false
+                ? ": potrebbero non bastare (la stima conta anche i doppioni). Puoi scegliere un altro disco al passo dopo."
+                : "."
         }
         return t
     }
@@ -223,6 +226,8 @@ public struct StatoGuida: Sendable {
         guard p != procedura else { return }
         procedura = p
         conti = nil
+        // si riparte dalla copia nuova: i conti nuovi diranno se proporre il sul posto
+        modo = .copiaNuova
         destinazione = nil
         pianoFinale = nil
         parola = ""
@@ -233,6 +238,8 @@ public struct StatoGuida: Sendable {
         backup = url
         analisi = nil
         conti = nil
+        // si riparte dalla copia nuova: i conti nuovi diranno se proporre il sul posto
+        modo = .copiaNuova
         destinazione = nil
         pianoFinale = nil
         parola = ""
@@ -246,22 +253,31 @@ public struct StatoGuida: Sendable {
 
     public mutating func registraConti(_ c: ContiModi) {
         conti = c
-        if modo == .sulPosto && !c.sulPostoPossibile { modo = .copiaNuova }
-        // Lo spazio della copia non basta e il sul posto si può fare: si propone subito il sul posto (si può cambiare).
+        if modo == .sulPosto && !c.sulPostoPossibile { impostaModo(.copiaNuova) }
+        // Lo spazio della copia potrebbe non bastare e il sul posto si può fare: si propone subito il sul posto
+        // (si può cambiare).
         if c.copiaNonBastaSulDiscoProposto && c.sulPostoPossibile {
-            modo = .sulPosto
-            avviso = "Sul disco proposto lo spazio per la copia nuova non basta. Ti propongo «Sul posto»: "
-                + "non serve un altro disco. Se preferisci la copia nuova, scegli un altro disco al passo dopo."
+            impostaModo(.sulPosto)
+            avviso = "Sul disco proposto lo spazio per la copia nuova potrebbe non bastare (la stima conta anche i "
+                + "doppioni). Ti propongo «Sul posto»: non serve un altro disco. Se preferisci la copia nuova, "
+                + "sceglila e al passo dopo scegli un altro disco."
         }
     }
 
     public mutating func scegliModo(_ m: Modo) {
         guard m != modo else { return }
+        impostaModo(m)
+        avviso = nil
+    }
+
+    /// Cambia il modo e cancella quello che dipendeva dal modo di prima (cartella del risultato, anteprima, parola):
+    /// non resta mai la cartella o la parola di un modo con l'altro.
+    private mutating func impostaModo(_ m: Modo) {
+        guard m != modo else { return }
         modo = m
         destinazione = nil
         pianoFinale = nil
         parola = ""
-        avviso = nil
     }
 
     public mutating func scegliDestinazione(_ url: URL?) {

@@ -1,0 +1,7 @@
+# file della compilazione Swift: non vanno su GitHub
+.build/
+.swiftpm/
+*.xcodeproj
+Package.resolved
+# archivio finto generato in locale da prove/crea-archivio-finto.py
+prove/archivio-finto/

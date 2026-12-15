@@ -1,0 +1,256 @@
+// Inventario.swift
+// Elenca tutto quello che c'è nella cartella scelta: i file sciolti e, per ogni zip, l'elenco dei file
+// letto dalla directory centrale (senza estrarre). Controlla la sequenza delle parti e riconosce gli
+// zip troncati o illeggibili. SOLO LETTURA: niente viene scritto, spostato o cancellato.
+
+import Foundation
+
+/// Un file del backup: sciolto nella cartella oppure dentro uno zip.
+public struct Elemento: Sendable {
+    /// Percorso così come è scritto (nello zip, oppure relativo alla cartella scelta), con «/».
+    public let percorso: String
+    /// Lo stesso percorso in forma Unicode NFC: si usa per confrontare i nomi.
+    public let percorsoNFC: String
+    /// Il nome usa una forma Unicode diversa da NFC (di solito NFD, tipica dei Mac).
+    public let nfd: Bool
+    public let dimensione: UInt64
+    /// CRC-32 del contenuto: per gli zip è già scritto nell'elenco, per i file sciolti si calcola se serve.
+    public var crc: UInt32?
+    /// Indice in `Inventario.archivi`; nil per un file sciolto.
+    public let archivio: Int?
+    public let voce: VoceZip?
+    /// Recuperato leggendo uno zip troncato.
+    public let recuperato: Bool
+
+    public var nome: String { Percorsi.nome(percorsoNFC) }
+    public var cartella: String { Percorsi.cartella(percorsoNFC) }
+    public var estensione: String { Percorsi.estensione(nome) }
+}
+
+public enum StatoArchivio: String, Codable, Sendable {
+    case integro
+    /// Manca la parte finale: si sono recuperati solo i file interi all'inizio.
+    case troncato
+    /// Non si legge affatto (non è uno zip, elenco rovinato, più dischi…).
+    case illeggibile
+}
+
+/// Scheda di uno zip trovato nella cartella.
+public struct SchedaArchivio: Codable, Sendable {
+    /// Percorso relativo alla cartella scelta.
+    public let nome: String
+    public let dimensioneSuDisco: UInt64
+    public var stato: StatoArchivio = .integro
+    public var motivo: String?
+    public var voci = 0
+    public var file = 0
+    public var cartelle = 0
+    public var dimensioneEstratta: UInt64 = 0
+    public var zip64 = false
+    public var nomiASCII = 0
+    public var nomiUTF8ConFlag = 0
+    public var nomiUTF8SenzaFlag = 0
+    public var nomiCampoUnicode = 0
+    public var nomiCP437 = 0
+    public var vociCifrate = 0
+    public var vociMetodoNonGestito = 0
+    /// Solo per gli zip troncati: quanti file si sono potuti recuperare.
+    public var vociRecuperate: Int?
+}
+
+public struct Inventario: Sendable {
+    public let cartella: URL
+    public var archivi: [SchedaArchivio] = []
+    public var elementi: [Elemento] = []
+    public var cartelleSciolte = 0
+    /// File di sistema ignorati (.DS_Store, ._*), collegamenti simbolici.
+    public var ignorati: [String] = []
+    /// Segnaposto di iCloud Drive (file «solo online», non scaricati sul disco).
+    public var segnapostoICloud: [String] = []
+    /// Librerie di Foto (.photoslibrary) trovate: non si aprono nella versione 1.
+    public var librerieFoto: [String] = []
+    public var parti: [SequenzaParti] = []
+    public var percorsiDoppi = PercorsiDoppi()
+
+    /// Lo stesso percorso compare in più zip.
+    public struct PercorsiDoppi: Codable, Sendable {
+        /// Stesso contenuto (stessa dimensione e CRC): copie innocue.
+        public var uguali = 0
+        /// Contenuto diverso: estraendo tutto nella stessa cartella uno coprirebbe l'altro.
+        public var diversi = 0
+        public var esempi: [String] = []
+    }
+
+    /// Crea l'inventario della cartella. Non scrive nulla.
+    public static func crea(cartella: URL) throws -> Inventario {
+        var inv = Inventario(cartella: cartella)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cartella.path, isDirectory: &isDir), isDir.boolValue else {
+            throw ErroreAnalisi.cartellaInesistente(cartella.path)
+        }
+        guard let giro = FileManager.default.enumerator(atPath: cartella.path) else {
+            throw ErroreAnalisi.cartellaIlleggibile(cartella.path)
+        }
+        var sciolti: [(String, UInt64)] = []
+        var zip: [(String, UInt64)] = []
+        while let relativo = giro.nextObject() as? String {
+            let attributi = giro.fileAttributes ?? [:]
+            let tipo = attributi[.type] as? FileAttributeType
+            let nome = Percorsi.nome(relativo)
+            if tipo == .typeDirectory {
+                if nome.lowercased().hasSuffix(".photoslibrary") {
+                    inv.librerieFoto.append(relativo)
+                    giro.skipDescendants()
+                } else if nome == ".riordino" {
+                    giro.skipDescendants()   // dati di lavoro del programma (passi successivi)
+                } else {
+                    inv.cartelleSciolte += 1
+                }
+                continue
+            }
+            guard tipo == .typeRegular else {
+                inv.ignorati.append(relativo)   // collegamenti simbolici e file speciali: non si seguono
+                continue
+            }
+            if nome == ".DS_Store" || nome.hasPrefix("._") {
+                inv.ignorati.append(relativo)
+                continue
+            }
+            if nome.hasPrefix("."), nome.lowercased().hasSuffix(".icloud") {
+                inv.segnapostoICloud.append(relativo)
+                continue
+            }
+            let dimensione = (attributi[.size] as? NSNumber)?.uint64Value ?? 0
+            if Percorsi.estensione(nome) == "zip" {
+                zip.append((relativo, dimensione))
+            } else {
+                sciolti.append((relativo, dimensione))
+            }
+        }
+        // ordine fisso, qualunque sia il disco
+        for (relativo, dimensione) in sciolti.sorted(by: { $0.0 < $1.0 }) {
+            let nfc = Percorsi.nfc(relativo)
+            inv.elementi.append(Elemento(percorso: relativo, percorsoNFC: nfc, nfd: !Percorsi.stessiScalari(relativo, nfc),
+                                         dimensione: dimensione, crc: nil, archivio: nil, voce: nil, recuperato: false))
+        }
+        for (relativo, dimensione) in zip.sorted(by: { $0.0 < $1.0 }) {
+            inv.aggiungiArchivio(relativo: relativo, dimensione: dimensione)
+        }
+        inv.parti = SequenzaParti.trova(nomiZip: inv.archivi.map { Percorsi.nome($0.nome) })
+        inv.contaPercorsiDoppi()
+        return inv
+    }
+
+    private mutating func aggiungiArchivio(relativo: String, dimensione: UInt64) {
+        let indice = archivi.count
+        var scheda = SchedaArchivio(nome: relativo, dimensioneSuDisco: dimensione)
+        let url = cartella.appendingPathComponent(relativo)
+        var voci: [VoceZip] = []
+        do {
+            let lettore = try LettoreZip(url: url)
+            do {
+                let indiceZip = try lettore.leggiIndice()
+                voci = indiceZip.voci
+                scheda.zip64 = indiceZip.zip64
+            } catch ErroreZip.troncato {
+                let recupero = lettore.recuperaVoci()
+                voci = recupero.voci
+                scheda.stato = .troncato
+                scheda.motivo = "il file è incompleto: manca la parte finale (\(recupero.motivoFine))"
+                scheda.vociRecuperate = recupero.voci.filter { !$0.eCartella }.count
+            }
+        } catch let e as ErroreZip {
+            scheda.stato = .illeggibile
+            scheda.motivo = e.description
+        } catch {
+            scheda.stato = .illeggibile
+            scheda.motivo = error.localizedDescription
+        }
+        for v in voci {
+            scheda.voci += 1
+            switch v.codifica {
+            case .ascii: scheda.nomiASCII += 1
+            case .utf8ConFlag: scheda.nomiUTF8ConFlag += 1
+            case .utf8SenzaFlag: scheda.nomiUTF8SenzaFlag += 1
+            case .campoUnicode: scheda.nomiCampoUnicode += 1
+            case .cp437: scheda.nomiCP437 += 1
+            }
+            if v.eCartella { scheda.cartelle += 1; continue }
+            scheda.file += 1
+            scheda.dimensioneEstratta += v.dimensione
+            if v.cifrata { scheda.vociCifrate += 1 }
+            if !v.metodoGestito { scheda.vociMetodoNonGestito += 1 }
+            let nfc = Percorsi.nfc(v.nome)
+            elementi.append(Elemento(percorso: v.nome, percorsoNFC: nfc, nfd: !Percorsi.stessiScalari(v.nome, nfc),
+                                     dimensione: v.dimensione, crc: v.crc, archivio: indice, voce: v,
+                                     recuperato: scheda.stato == .troncato))
+        }
+        archivi.append(scheda)
+    }
+
+    /// Conta i percorsi che compaiono in più di uno zip.
+    private mutating func contaPercorsiDoppi() {
+        var perPercorso: [String: [Int]] = [:]
+        for (i, e) in elementi.enumerated() where e.archivio != nil {
+            perPercorso[e.percorsoNFC, default: []].append(i)
+        }
+        for (percorso, indici) in perPercorso.sorted(by: { $0.key < $1.key }) where indici.count > 1 {
+            let primo = elementi[indici[0]]
+            let tuttiUguali = indici.allSatisfy { elementi[$0].dimensione == primo.dimensione && elementi[$0].crc == primo.crc }
+            if tuttiUguali { percorsiDoppi.uguali += 1 } else { percorsiDoppi.diversi += 1 }
+            if percorsiDoppi.esempi.count < 5 { percorsiDoppi.esempi.append(percorso) }
+        }
+    }
+}
+
+public enum ErroreAnalisi: Error, CustomStringConvertible {
+    case cartellaInesistente(String)
+    case cartellaIlleggibile(String)
+
+    public var description: String {
+        switch self {
+        case .cartellaInesistente(let p): return "La cartella «\(p)» non esiste o non è una cartella."
+        case .cartellaIlleggibile(let p): return "Non riesco a leggere la cartella «\(p)»."
+        }
+    }
+}
+
+/// Piccoli aiuti per i percorsi scritti con «/».
+public enum Percorsi {
+    public static func nome(_ p: String) -> String {
+        var s = Substring(p)
+        while s.hasSuffix("/") { s = s.dropLast() }
+        if let i = s.lastIndex(of: "/") { return String(s[s.index(after: i)...]) }
+        return String(s)
+    }
+
+    public static func cartella(_ p: String) -> String {
+        var s = Substring(p)
+        while s.hasSuffix("/") { s = s.dropLast() }
+        if let i = s.lastIndex(of: "/") { return String(s[..<i]) }
+        return ""
+    }
+
+    public static func componenti(_ p: String) -> [String] {
+        p.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    /// Estensione in minuscolo, senza punto («jpg»); vuota se non c'è.
+    public static func estensione(_ nome: String) -> String {
+        guard let i = nome.lastIndex(of: "."), i != nome.startIndex else { return "" }
+        return String(nome[nome.index(after: i)...]).lowercased()
+    }
+
+    /// Nome senza l'ultima estensione.
+    public static func radice(_ nome: String) -> String {
+        guard let i = nome.lastIndex(of: "."), i != nome.startIndex else { return nome }
+        return String(nome[..<i])
+    }
+
+    public static func nfc(_ s: String) -> String { s.precomposedStringWithCanonicalMapping }
+
+    /// Swift considera uguali NFC e NFD: qui si confrontano i singoli caratteri Unicode.
+    public static func stessiScalari(_ a: String, _ b: String) -> Bool {
+        a.unicodeScalars.elementsEqual(b.unicodeScalars)
+    }
+}

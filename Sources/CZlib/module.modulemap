@@ -1,0 +1,7 @@
+// zlib del sistema (su Linux serve il pacchetto zlib1g-dev, sul Mac è già nel sistema).
+// Serve solo per decomprimere i file «deflate» dentro gli zip e per il CRC-32.
+module CZlib [system] {
+    header "shim.h"
+    link "z"
+    export *
+}

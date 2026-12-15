@@ -28,8 +28,31 @@ final class EsecutoreTests: XCTestCase {
         p.destinazione = dest
         var o = OpzioniEsecuzione(piano: p)
         o.margine = 0
+        // Le prove contano i file come su un disco senza cloni (Linux, exFAT): sul Mac con APFS
+        // le viste diventerebbero cloni e i conti cambierebbero. I cloni hanno la loro prova.
+        o.tentaCloni = false
         return o
     }
+
+    #if os(macOS)
+    /// Sul Mac, su APFS (la cartella temporanea del Mac lo è), ogni vista è un clone uguale al file vero.
+    func testSuAPFSLeVisteSonoCloni() throws {
+        let c = try CartellaProva()
+        let dest = c.url.appendingPathComponent("R")
+        var o = opzioni(dest)
+        o.tentaCloni = nil
+        let r = try copia("takeout", o)
+        XCTAssertEqual(r.stato, .completa, r.spiegazione)
+        let p = try piano("takeout", dest)
+        let albero = try Self.albero(dest)
+        for v in p.viste {
+            let percorso = Percorsi.nfc(v.a)
+            XCTAssertNotNil(albero[percorso], "clone mancante: \(v.a)")
+        }
+        XCTAssertEqual(r.conti?.visteClonate, p.viste.count)
+        XCTAssertEqual(r.conti?.visteDaControllare, 0)
+    }
+    #endif
 
     private func copia(_ sotto: String, _ o: OpzioniEsecuzione) throws -> RapportoCopia {
         try Esecutore.copia(cartella: sorgente(sotto), opzioni: o)

@@ -47,9 +47,13 @@ enum EsameDestinazione {
         #if os(macOS)
         // Sul Mac: lo spazio «per un uso importante» comprende quello che il sistema può liberare da solo.
         if let v = try? esistente.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
-                                                         .volumeSupportsFileCloningKey, .volumeTypeNameKey]) {
+                                                         .volumeSupportsFileCloningKey]) {
             if let c = v.volumeAvailableCapacityForImportantUsage, c > 0 { liberi = UInt64(c) }
             cloni = v.volumeSupportsFileCloning
+        }
+        // Il nome del tipo di volume (apfs, exfat…) esiste solo da macOS 13.3: prima resta sconosciuto.
+        if #available(macOS 13.3, *),
+           let v = try? esistente.resourceValues(forKeys: [.volumeTypeNameKey]) {
             tipoVolume = v.volumeTypeName?.lowercased()
         }
         #endif

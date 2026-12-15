@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Crea un archivio di prova FINTO per Riordino Backup (passo 1).
+"""Crea un archivio di prova FINTO per Riordino Backup (passi 1 e 2).
 
 Uso:
     python3 -I crea-archivio-finto.py CARTELLA
@@ -8,16 +8,21 @@ Dentro CARTELLA (che non deve esistere o deve essere vuota) nascono tre sottocar
 
     takeout/            un finto Google Takeout a zip spezzati (-001, -002, -004, -005):
                         la parte 3 manca apposta, la parte 5 è troncata apposta
-    takeout-estratto/   lo stesso Takeout come se l'utente avesse già estratto le parti sane (1, 2 e 4)
+    takeout-estratto/   lo stesso Takeout come se l'utente avesse già estratto le parti sane (1, 2 e 4),
+                        tranne due nomi che un disco del Mac non accetterebbe insieme (solo negli zip)
     icloud/             una finta copia di iCloud Foto da privacy.apple.com (2 parti)
 
 Contenuti finti e piccoli: nessun dato reale, nessuna foto vera (i «file di foto» hanno solo
 i primi byte giusti, il resto è riempitivo). Le stranezze riprodotte sono quelle del § 15.1
-della spec che servono al passo 1. I numeri che ne escono sono controllati dalle prove Swift
-(Tests/MotoreRiordinoTests/ArchivioFintoTests.swift): se cambi questo file, aggiorna le prove.
+della spec che servono ai passi 1 e 2: per il Pianificatore anche foto senza JSON con la data nel
+nome, RAW + JPEG dello stesso scatto, una foto condivisa dal partner a cavallo di capodanno, la
+cartella bloccata, nomi uguali a parte le maiuscole, caratteri vietati su exFAT, copie identiche
+in Drive e fra Google Foto e Drive, date di modifica dei file di Drive. I numeri che ne escono sono
+controllati dalle prove Swift (Tests/MotoreRiordinoTests/ArchivioFintoTests.swift e
+PianificatoreTests.swift): se cambi questo file, aggiorna le prove.
 
 Solo libreria standard di Python 3. Il risultato è sempre lo stesso a ogni esecuzione
-(stesse date, stessi byte non compressi).
+(stesse date, anche quelle di modifica dei file estratti, stessi byte non compressi).
 """
 
 import hashlib
@@ -124,19 +129,23 @@ def nfc(s: str) -> str:
 class Voce:
     """Un file dentro una parte (zip) del Takeout."""
 
-    def __init__(self, parte, percorso, dati, compresso=True, cartella=False):
+    def __init__(self, parte, percorso, dati, compresso=True, cartella=False, data=None, solo_zip=False):
         self.parte = parte
         self.percorso = percorso
         self.dati = dati
         self.compresso = compresso
         self.cartella = cartella
+        # data di modifica (anno, mese, giorno): nello zip e, per il Takeout già estratto, sul file
+        self.data = data
+        # nomi che un disco del Mac non distingue (maiuscole) o non gradisce: solo negli zip
+        self.solo_zip = solo_zip
 
 
 def contenuto_takeout():
     v = []
 
-    def aggiungi(parte, percorso, dati, compresso=True):
-        v.append(Voce(parte, percorso, dati, compresso))
+    def aggiungi(parte, percorso, dati, compresso=True, data=None, solo_zip=False):
+        v.append(Voce(parte, percorso, dati, compresso, data=data, solo_zip=solo_zip))
 
     # ---- parte 1
     aggiungi(1, "Takeout/archive_browser.html",
@@ -247,21 +256,46 @@ def contenuto_takeout():
     aggiungi(4, a + "IMG_0061.MOV", mov("IMG_0061"), compresso=False)
     aggiungi(4, a + "IMG_0061.MOV.supplemental-metadata.json", json_foto("IMG_0061.MOV", (2023, 2, 2)))
     aggiungi(4, a + "IMG_0062.PNG", png("IMG_0062"), compresso=False)  # senza JSON
-    # Drive: nomi doppi nella stessa cartella, stesso nome in cartelle diverse, cartelle profonde
-    aggiungi(4, DRIVE + "Lavoro/Relazione.pdf", pdf("relazione-lavoro"))
-    aggiungi(4, DRIVE + "Lavoro/Relazione(1).pdf", pdf("relazione-lavoro-2"))
-    aggiungi(4, DRIVE + "Casa/Relazione.pdf", pdf("relazione-casa"))
-    aggiungi(4, DRIVE + "Casa/Bilancio familiare.xlsx", ufficio("bilancio"))
-    aggiungi(4, DRIVE + "Progetti/2021/Cliente Rossi/Bozze/Vecchie/nota.txt", testo("Nota finta.\n"))
-    aggiungi(4, DRIVE + "Documento senza titolo.docx", ufficio("documento"))
-    aggiungi(4, DRIVE + "Presentazione.pptx", ufficio("presentazione"))
-    aggiungi(4, DRIVE + "Foto scansionate/scansione_001.png", png("scansione"))
+    # passo 2 (Pianificatore): senza JSON ma con la data nel nome
+    aggiungi(4, a + "IMG_20230812_101500.jpg", jpeg("IMG_20230812_101500"), compresso=False)
+    # stesso scatto in RAW e JPEG: solo il JPEG ha il JSON, il RAW prende la data «dallo stesso nome»
+    aggiungi(4, a + "DSC_0100.JPG", jpeg("DSC_0100"), compresso=False)
+    aggiungi(4, a + "DSC_0100.JPG.supplemental-metadata.json", json_foto("DSC_0100.JPG", (2023, 3, 10)))
+    aggiungi(4, a + "DSC_0100.NEF", b"II*\x00\x08\x00\x00\x00" + riempitivo("DSC_0100.NEF", 900), compresso=False)
+    # condivisa dal partner, scattata la notte di San Silvestro: in UTC è il 2023, a Roma già il 2024
+    aggiungi(4, a + "IMG_0080.JPG", jpeg("IMG_0080"), compresso=False)
+    aggiungi(4, a + "IMG_0080.JPG.supplemental-metadata.json",
+             json_foto("IMG_0080.JPG", (2023, 12, 31, 23, 30),
+                       googlePhotosOrigin={"fromPartnerSharing": {}}))
+    # un file qualsiasi nella cartella delle foto: né foto, né video, né JSON (va in «Da controllare»)
+    aggiungi(4, a + "descrizione.txt", testo("Un file di testo finto in mezzo alle foto.\n"))
+    # cartella bloccata ([DA VERIFICARE] il nome che usa Takeout: qui quello inglese)
+    aggiungi(4, FOTO + "Locked Folder/IMG_0090.JPG", jpeg("IMG_0090"), compresso=False)
+    aggiungi(4, FOTO + "Locked Folder/IMG_0090.JPG.supplemental-metadata.json", json_foto("IMG_0090.JPG", (2022, 11, 11)))
+    # Drive: nomi doppi nella stessa cartella, stesso nome in cartelle diverse, cartelle profonde.
+    # Ogni file ha la sua data di modifica (per la vista Documenti/<Tipo>/<anno>).
+    aggiungi(4, DRIVE + "Lavoro/Relazione.pdf", pdf("relazione-lavoro"), data=(2024, 3, 5))
+    aggiungi(4, DRIVE + "Lavoro/Relazione(1).pdf", pdf("relazione-lavoro-2"), data=(2024, 3, 6))
+    aggiungi(4, DRIVE + "Casa/Relazione.pdf", pdf("relazione-casa"), data=(2024, 11, 20))
+    aggiungi(4, DRIVE + "Casa/Bilancio familiare.xlsx", ufficio("bilancio"), data=(2025, 1, 10))
+    aggiungi(4, DRIVE + "Progetti/2021/Cliente Rossi/Bozze/Vecchie/nota.txt", testo("Nota finta.\n"), data=(2021, 5, 2))
+    aggiungi(4, DRIVE + "Documento senza titolo.docx", ufficio("documento"), data=(2025, 6, 1))
+    aggiungi(4, DRIVE + "Presentazione.pptx", ufficio("presentazione"), data=(2024, 9, 9))
+    aggiungi(4, DRIVE + "Foto scansionate/scansione_001.png", png("scansione"), data=(2022, 2, 2))
+    # passo 2 (Pianificatore): stesso nome con maiuscole diverse nella stessa cartella (solo negli zip:
+    # sul disco del Mac sarebbero lo stesso file), caratteri che exFAT non accetta, copia identica in Drive,
+    # la stessa foto in Google Foto e in Drive, una parola della vista «Per contesto»
+    aggiungi(4, DRIVE + "Casa/relazione.PDF", pdf("relazione-casa-maiuscole"), data=(2024, 11, 21), solo_zip=True)
+    aggiungi(4, DRIVE + "Lavoro/Domande: chi? cosa?.txt", testo("Domande finte.\n"), data=(2023, 4, 4), solo_zip=True)
+    aggiungi(4, DRIVE + "Casa/Copia di Bilancio familiare.xlsx", ufficio("bilancio"), data=(2025, 1, 12))
+    aggiungi(4, DRIVE + "Foto scansionate/IMG_0002.JPG", jpeg("IMG_0002"), data=(2022, 2, 3))
+    aggiungi(4, DRIVE + "Casa/Bolletta luce marzo.pdf", pdf("bolletta"), data=(2024, 3, 30))
 
     # ---- parte 5: verrà troncata in mezzo alla quarta voce (le prime 3 restano recuperabili)
     a = FOTO + "Foto del 2023/"
     aggiungi(5, a + "IMG_0070.JPG", jpeg("IMG_0070"), compresso=False)
     aggiungi(5, a + "IMG_0070.JPG.supplemental-metadata.json", json_foto("IMG_0070.JPG", (2023, 6, 1)), compresso=False)
-    aggiungi(5, DRIVE + "Lavoro/Preventivo.pdf", pdf("preventivo"), compresso=False)
+    aggiungi(5, DRIVE + "Lavoro/Preventivo.pdf", pdf("preventivo"), compresso=False, data=(2025, 2, 14))
     aggiungi(5, a + "IMG_0071.JPG", jpeg("IMG_0071"), compresso=False)
     aggiungi(5, a + "IMG_0071.JPG.supplemental-metadata.json", json_foto("IMG_0071.JPG", (2023, 6, 2)), compresso=False)
     return v
@@ -408,10 +442,12 @@ def contenuto_icloud():
 # ---------------------------------------------------------------- scrittura
 
 def scrivi_zip(percorso, voci):
-    """voci: lista di (nome, dati, compresso, cartella)."""
+    """voci: lista di (nome, dati, compresso, cartella) o (nome, dati, compresso, cartella, data)."""
     with zipfile.ZipFile(percorso, "w") as zf:
-        for nome, dati, compresso, cartella in voci:
-            zi = zipfile.ZipInfo(nome, date_time=DATA_ZIP)
+        for voce in voci:
+            nome, dati, compresso, cartella = voce[:4]
+            data = voce[4] if len(voce) > 4 and voce[4] else None
+            zi = zipfile.ZipInfo(nome, date_time=(data + (12, 0, 0)) if data else DATA_ZIP)
             if cartella:
                 zi.external_attr = (0o40755 << 16) | 0x10
                 zi.compress_type = zipfile.ZIP_STORED
@@ -428,11 +464,15 @@ def tronca(percorso, nome_voce, quanti_byte_dopo=10):
     os.truncate(percorso, offset + quanti_byte_dopo)
 
 
-def scrivi_file(radice, relativo, dati):
+def scrivi_file(radice, relativo, dati, data=None):
     p = os.path.join(radice, *relativo.split("/"))
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "wb") as f:
         f.write(dati)
+    # data di modifica fissa (mezzogiorno UTC: lo stesso giorno in ogni fuso orario d'Europa)
+    a, m, g = data if data else DATA_ZIP[:3]
+    t = datetime(a, m, g, 12, 0, tzinfo=timezone.utc).timestamp()
+    os.utime(p, (t, t))
 
 
 def principale(argv):
@@ -452,14 +492,14 @@ def principale(argv):
     for parte in (1, 2, 4, 5):  # la 3 manca apposta
         nome = f"{PREFISSO_TAKEOUT}-{parte:03d}.zip"
         scrivi_zip(os.path.join(cartella_takeout, nome),
-                   [(x.percorso, x.dati, x.compresso, x.cartella) for x in voci if x.parte == parte])
+                   [(x.percorso, x.dati, x.compresso, x.cartella, x.data) for x in voci if x.parte == parte])
     tronca(os.path.join(cartella_takeout, f"{PREFISSO_TAKEOUT}-005.zip"), FOTO + "Foto del 2023/IMG_0071.JPG")
 
     # --- lo stesso Takeout già estratto (solo le parti sane)
     cartella_estratto = os.path.join(uscita, "takeout-estratto")
     for x in voci:
-        if x.parte in (1, 2, 4) and not x.cartella:
-            scrivi_file(cartella_estratto, x.percorso, x.dati)
+        if x.parte in (1, 2, 4) and not x.cartella and not x.solo_zip:
+            scrivi_file(cartella_estratto, x.percorso, x.dati, x.data)
 
     # --- iCloud Foto
     cartella_icloud = os.path.join(uscita, "icloud")

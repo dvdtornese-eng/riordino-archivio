@@ -12,8 +12,12 @@ public struct InfoJSON: Sendable, Equatable {
     public var album = false
     public var titolo: String?
     public var annoScatto: Int?
+    /// Istante di scatto (secondi Unix, UTC) dal campo «photoTakenTime».
+    public var istanteScatto: Int64?
     public var archiviato = false
     public var cestinato = false
+    /// Foto condivisa dal partner («googlePhotosOrigin.fromPartnerSharing»).
+    public var partner = false
 
     /// Nomi noti del file di dati degli album (tabella lingue di immich-go).
     static let nomiDatiAlbum: Set<String> = ["metadata.json", "metadati.json", "métadonnées.json", "metadaten.json"]
@@ -27,8 +31,13 @@ public struct InfoJSON: Sendable, Equatable {
         info.sidecar = scatto != nil || (d["title"] != nil && d["imageViews"] != nil)
         info.album = !info.sidecar && (d["albumData"] != nil
             || (d["title"] != nil && nomiDatiAlbum.contains(Percorsi.nfc(nomeFile).lowercased())))
-        if let ts = scatto?["timestamp"], let secondi = Double("\(ts)") {
+        // limiti larghi (circa dall'anno -1200 al 5100): fuori da lì il numero non è una data e non si converte
+        if let ts = scatto?["timestamp"], let secondi = Double("\(ts)"), secondi.isFinite, abs(secondi) < 1e11 {
             info.annoScatto = anno(secondi)
+            info.istanteScatto = Int64(secondi.rounded(.down))
+        }
+        if let origine = d["googlePhotosOrigin"] as? [String: Any], origine["fromPartnerSharing"] != nil {
+            info.partner = true
         }
         info.archiviato = vero(d["archived"])
         info.cestinato = vero(d["trashed"])

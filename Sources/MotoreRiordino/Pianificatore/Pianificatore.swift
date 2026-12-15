@@ -1,0 +1,819 @@
+// Pianificatore.swift
+// Dall'analisi (Inventario + Riconoscitore + Abbinatore) al PIANO del riordino (spec § 4.2, § 8).
+// SOLO LETTURA: si leggono il backup (per le impronte dei possibili doppioni) e lo stato della destinazione;
+// non si scrive, sposta o cancella nulla. Il piano è sempre lo stesso per lo stesso backup e le stesse opzioni:
+// ogni elenco ha un ordine fisso, nessun dizionario decide l'ordine, nessuna data «di oggi» entra nel piano.
+//
+// In questo passo si pianifica solo Google Takeout (Foto, Posta, Drive, Documenti, Altro).
+// iCloud Foto è il passo 8 della spec: per ora il piano dice che non è ancora gestito.
+
+import Foundation
+
+public enum Pianificatore {
+    /// Margine di lavoro sulla destinazione (spec § 9.4: «+ 2 GB di lavoro»).
+    public static let margineDiLavoro: UInt64 = 2_000_000_000
+
+    public static func pianifica(cartella: URL, opzioni: OpzioniPiano = OpzioniPiano()) throws -> Piano {
+        let inventario = try Inventario.crea(cartella: cartella)
+        var lavoro = Lavoro(inventario: inventario, opzioni: opzioni.analisi)
+        let analisi = lavoro.esegui()
+        var p = Pianificazione(lavoro: lavoro, analisi: analisi, opzioni: opzioni)
+        return p.piano()
+    }
+
+    /// Codice di uscita di «riordino anteprima» (coerente con «riordino analizza»):
+    /// 0 piano pronto; 1 destinazione che non si può usare o conti che non tornano; 2 cartella mista;
+    /// 3 vuota o non riconosciuta; 4 iCloud Foto (non ancora riordinabile); 5 spazio insufficiente.
+    public static func codiceDiUscita(_ piano: Piano) -> Int32 {
+        switch piano.riconoscimento.tipo {
+        case .misto: return 2
+        case .sconosciuto, .vuoto: return 3
+        case .iCloudFoto: return 4
+        case .googleTakeout: break
+        }
+        if !piano.pronto || !piano.conti.tornano { return 1 }
+        if let d = piano.destinazione, !d.usabile { return 1 }
+        if piano.spazio.basta == false { return 5 }
+        return 0
+    }
+}
+
+/// In quale parte del risultato andrebbe un file: decide quale copia tenere fra i doppioni
+/// e dove serve un collegamento al posto del doppione.
+enum Area: Int, Comparable {
+    /// Foto/AAAA/… e Foto/Senza data/: l'albero per data.
+    case alberoFoto = 0
+    /// Foto/Archivio, Cestino di Google, Bloccate, Condivise dal partner.
+    case fotoSeparate = 1
+    case drive = 2
+    case altro = 3
+
+    static func < (a: Area, b: Area) -> Bool { a.rawValue < b.rawValue }
+}
+
+/// Il destino proposto per un file, prima dei doppioni e dei nomi doppi.
+struct Proposta {
+    var categoria: CategoriaFile
+    var destino: TipoDestino
+    /// Componenti del percorso nel risultato, già resi sicuri; nil se il file non si può scrivere (illeggibile).
+    var percorso: [String]?
+    var motivo: String
+    var nomeCambiato: String?
+    var data: DataFoto?
+    var area: Area = .altro
+    /// Dentro la stessa area: cartella per anno (0) prima della radice (1) e degli album (2).
+    var rango = 3
+    /// Foto, video e file di Drive: doppioni cercati per contenuto anche fra cartelle diverse (D4).
+    var confrontaContenuto = false
+    /// Nome della cartella dell'album (già reso sicuro), per la vista Foto/Album/.
+    var album: String?
+    /// Solo Drive: percorso dentro Drive (per la vista per contesto).
+    var dentroDrive: [String]?
+}
+
+struct Pianificazione {
+    let lavoro: Lavoro
+    let analisi: Analisi
+    let opzioni: OpzioniPiano
+    var elementi: [Elemento] { lavoro.elementi }
+    var compatibili = false
+    var destinazione: InfoDestinazione?
+
+    var proposte: [Proposta] = []
+    /// CRC calcolati per i file sciolti (solo dove serviva).
+    var crcCalcolati: [Int: UInt32] = [:]
+    var impronte: [Int: String] = [:]
+    var doppioneDi: [Int: Int] = [:]
+    /// File di dati JSON → la foto di cui è il JSON proprio.
+    var fotoDelJSON: [Int: Int] = [:]
+    var letturaFallita: [String] = []
+
+    init(lavoro: Lavoro, analisi: Analisi, opzioni: OpzioniPiano) {
+        self.lavoro = lavoro
+        self.analisi = analisi
+        self.opzioni = opzioni
+    }
+
+    // MARK: - il piano
+
+    mutating func piano() -> Piano {
+        if let d = opzioni.destinazione {
+            destinazione = EsameDestinazione.esamina(d, sorgente: lavoro.inventario.cartella)
+        }
+        compatibili = opzioni.nomiCompatibili ?? EsameDestinazione.vuoleNomiCompatibili(destinazione?.tipoVolume)
+        let registrate = OpzioniRegistrate(schemaFoto: opzioni.schemaFoto, fusoOrario: opzioni.fusoOrario.identifier,
+                                           nomiCompatibili: compatibili, regoleContesto: opzioni.regoleContesto)
+        guard analisi.riconoscimento.tipo == .googleTakeout else { return pianoNonPronto(registrate) }
+
+        let servizi = lavoro.serviziGoogle()
+        let foto = servizi.foto.map { lavoro.classificaFoto(indici: servizi.perServizio[$0]!) }
+        proponi(servizi: servizi, foto: foto)
+        cercaDoppioniPerContenuto()
+        collocaMetadati()
+        cercaDoppioniNelloStessoPosto()
+
+        // file che nasceranno nei passi successivi: i loro nomi si tengono liberi
+        let produrre = daProdurre(conPosta: servizi.posta != nil)
+        // viste richieste (album, documenti, contesto, posto dei doppioni)
+        let richiesteViste = richiesteDiViste(foto: foto)
+
+        // nomi: prima i file del piano, poi le viste; chi viene prima nell'ordine tiene il nome
+        let fisici = elementi.indices.filter { proposte[$0].percorso != nil && doppioneDi[$0] == nil }
+            .sorted { chiaveOrdine($0) < chiaveOrdine($1) }
+        var riservatore = Riservatore(cartelleDi: fisici.map { proposte[$0].percorso! } + richiesteViste.map(\.percorso)
+                                      + produrre.map { Percorsi.componenti($0.a) })
+        _ = riservatore.assegna(produrre.map { Percorsi.componenti($0.a) })
+        let assegnati = riservatore.assegna(fisici.map { proposte[$0].percorso! })
+        var finale: [Int: [String]] = [:]
+        for (i, k) in fisici.enumerated() { finale[k] = assegnati[i] }
+
+        // una vista che cadrebbe proprio sul file che mostra non serve; due viste uguali sono una sola
+        var visteBuone: [RichiestaVista] = []
+        var giàViste = Set<String>()
+        for v in richiesteViste.sorted(by: { $0.ordine < $1.ordine }) {
+            let k = NomiSicuri.chiave(v.percorso)
+            if let f = finale[v.di], NomiSicuri.chiave(f) == k { continue }
+            if !giàViste.insert("\(k)|\(v.di)").inserted { continue }
+            visteBuone.append(v)
+        }
+        let percorsiViste = riservatore.assegna(visteBuone.map(\.percorso))
+
+        // voci del piano, nell'ordine dell'inventario
+        var voci: [VocePiano] = []
+        voci.reserveCapacity(elementi.count)
+        for (k, e) in elementi.enumerated() {
+            let p = proposte[k]
+            let doppio = doppioneDi[k]
+            var nomeCambiato = p.nomeCambiato
+            var a: String?
+            if doppio == nil, let f = finale[k] {
+                a = f.joined(separator: "/")
+                if f.last != p.percorso?.last {
+                    nomeCambiato = Testo.unisci(nomeCambiato, "nome già usato nella stessa cartella: diventa «\(f.last!)»")
+                }
+            }
+            let crc = e.crc ?? crcCalcolati[k]
+            let azione: Azione = a == nil ? .nessuna : (e.archivio != nil ? .estrai : .copia)
+            voci.append(VocePiano(
+                n: k + 1, da: da(e), dim: e.dimensione, crc: crc.map { String(format: "%08x", $0) },
+                categoria: p.categoria, destino: doppio != nil ? .doppione : p.destino, azione: azione, a: a,
+                motivo: doppio.map { "stesso contenuto di «\(da(elementi[$0]))» (stessa impronta SHA-256): "
+                    + "tengo un solo file, qui nessuna copia" } ?? p.motivo,
+                data: p.data, doppioneDi: doppio.map { $0 + 1 }, sha256: impronte[k],
+                nomeCambiato: doppio == nil ? nomeCambiato : nil))
+        }
+        var viste: [Vista] = []
+        for (i, v) in visteBuone.enumerated() {
+            let f = percorsiViste[i]
+            var cambio = v.nomeCambiato
+            if f.last != v.percorso.last { cambio = Testo.unisci(cambio, "nome già usato nella stessa cartella: diventa «\(f.last!)»") }
+            viste.append(Vista(n: 0, tipo: v.tipo, a: f.joined(separator: "/"), di: v.di + 1, motivo: v.motivo, nomeCambiato: cambio))
+        }
+        viste.sort { ($0.a, $0.di) < ($1.a, $1.di) }
+        viste = viste.enumerated().map { i, v in Vista(n: i + 1, tipo: v.tipo, a: v.a, di: v.di, motivo: v.motivo, nomeCambiato: v.nomeCambiato) }
+
+        let conti = contiDel(voci: voci, viste: viste)
+        let spazio = spazioPer(conti)
+        let problemi = analisi.problemi + problemiDel(voci: voci, viste: viste, conti: conti, spazio: spazio, drive: servizi.drive != nil)
+        let spiegazione = "Piano pronto: \(Testo.conta(conti.nelBackup.file, "file", "file")) del backup, "
+            + (conti.tornano ? "ognuno con il suo posto." : "ma i conti NON tornano: c'è un errore nel programma.")
+        return Piano(sorgente: lavoro.inventario.cartella.path, riconoscimento: analisi.riconoscimento, pronto: true,
+                     spiegazione: spiegazione, opzioni: registrate, file: voci, viste: viste,
+                     daProdurre: produrre + visteHTML(viste), conti: conti, destinazione: destinazione,
+                     spazio: spazio, problemi: problemi)
+    }
+
+    func pianoNonPronto(_ registrate: OpzioniRegistrate) -> Piano {
+        let r = analisi.riconoscimento
+        let spiegazione: String
+        switch r.tipo {
+        case .iCloudFoto where r.formaICloud == .libreriaFoto:
+            spiegazione = r.spiegazione
+        case .iCloudFoto:
+            spiegazione = "È una copia di iCloud Foto: il suo riordino arriverà in un passo successivo. "
+                + "Per ora posso solo dirti cosa c'è dentro (riordino analizza)."
+        default:
+            spiegazione = "Non preparo un piano: " + r.spiegazione
+        }
+        var conti = Conti()
+        conti.nelBackup = ContoFileByte(file: elementi.count, byte: elementi.reduce(0) { $0 + $1.dimensione })
+        conti.ignorati = lavoro.inventario.ignorati.count
+        let spazio = Spazio(daScrivere: 0, margine: 0, necessario: 0, necessarioConCloni: nil, libero: destinazione?.liberi,
+                            basta: nil, spiegazione: "Nessun piano, nessun conto dello spazio.")
+        return Piano(sorgente: lavoro.inventario.cartella.path, riconoscimento: r, pronto: false, spiegazione: spiegazione,
+                     opzioni: registrate, file: [], viste: [], daProdurre: [], conti: conti, destinazione: destinazione,
+                     spazio: spazio, problemi: analisi.problemi)
+    }
+
+    /// «zip!percorso» oppure il percorso del file sciolto.
+    func da(_ e: Elemento) -> String {
+        if let a = e.archivio { return lavoro.inventario.archivi[a].nome + "!" + e.percorso }
+        return e.percorso
+    }
+
+    // MARK: - destino proposto per ogni file
+
+    mutating func proponi(servizi: ServiziGoogle, foto: ClassificazioneFoto?) {
+        let fuso = opzioni.fusoOrario
+        proposte = elementi.indices.map { _ in Proposta(categoria: .fuoriTakeout, destino: .nonRiconosciuto, percorso: nil, motivo: "") }
+
+        // --- date di foto e video (spec § 8.1): JSON → JSON dell'originale / della foto → stessa foto con
+        // lo stesso nome → data nel nome del file → «Senza data»
+        var date: [Int: DataFoto] = [:]
+        var partner = Set<Int>()
+        if let f = foto {
+            for (posto, k) in f.media.enumerated() {
+                let esito = f.abbinamento.esiti[posto]
+                let (j, fonte): (Int?, FonteData) = {
+                    switch esito {
+                    case .proprio(let j, _): return (j, .json)
+                    case .dallOriginale(let j): return (j, .jsonOriginale)
+                    case .dallaCompagna(let j): return (j, .jsonCompagna)
+                    case .nessuno: return (nil, .json)
+                    }
+                }()
+                guard let j = j else { continue }
+                let kj = f.sidecar[j]
+                if case .proprio = esito { fotoDelJSON[kj] = k }
+                guard let info = lavoro.infoJSON[kj] else { continue }
+                if info.partner { partner.insert(k) }
+                if let ist = info.istanteScatto, ist != 0, let g = Giorno.di(istante: ist, fuso: fuso) {
+                    date[k] = DataFoto(giorno: g.testo, fonte: fonte, istante: ist, da: kj + 1)
+                }
+            }
+            // stesso scatto, stesso nome nella stessa cartella (RAW + JPEG, Live Photo senza abbinamento)
+            let perNome = Dictionary(grouping: f.media, by: { "\(elementi[$0].cartella)/\(Percorsi.radice(elementi[$0].nome))" })
+            for k in f.media where date[k] == nil {
+                let chiave = "\(elementi[k].cartella)/\(Percorsi.radice(elementi[k].nome))"
+                if let c = perNome[chiave]?.first(where: { $0 != k && date[$0] != nil && date[$0]!.fonte != .stessoNome }),
+                   let d = date[c] {
+                    date[k] = DataFoto(giorno: d.giorno, fonte: .stessoNome, istante: d.istante, da: c + 1)
+                    if partner.contains(c) { partner.insert(k) }
+                }
+            }
+            for k in f.media where date[k] == nil {
+                if let g = DataNelNome.giorno(elementi[k].nome) {
+                    date[k] = DataFoto(giorno: g.testo, fonte: .nomeFile, istante: nil, da: nil)
+                }
+            }
+        }
+
+        for (k, e) in elementi.enumerated() {
+            let posto = lavoro.posti[k]
+            var p: Proposta
+            if !posto.sottoTakeout {
+                p = Proposta(categoria: .fuoriTakeout, destino: .nonRiconosciuto,
+                             percorso: [NomiRisultato.daControllare] + Percorsi.componenti(e.percorsoNFC),
+                             motivo: "è fuori dalla cartella «Takeout»: non so a che servizio appartiene, lo metto da parte")
+            } else if let s = posto.servizio {
+                if s == servizi.foto, let f = foto {
+                    p = propostaFoto(k, f: f, date: date, partner: partner)
+                } else if s == servizi.posta {
+                    if e.estensione == "mbox" {
+                        p = Proposta(categoria: .posta, destino: .sistemato, percorso: [NomiRisultato.posta] + posto.dentro,
+                                     motivo: "la posta resta un file unico, così come l'ha scaricata Google; "
+                                        + "indice e allegati arriveranno al passo della posta")
+                    } else {
+                        p = Proposta(categoria: .altroPosta, destino: .lasciatoComE, percorso: [NomiRisultato.posta] + posto.dentro,
+                                     motivo: "file del servizio di posta che non è una casella di posta (mbox): copiato senza modifiche")
+                    }
+                } else if s == servizi.drive {
+                    p = Proposta(categoria: .drive, destino: .sistemato, percorso: [NomiRisultato.drive] + posto.dentro,
+                                 motivo: "Google Drive: stessa cartella che aveva su Drive")
+                    p.area = .drive
+                    p.rango = 0
+                    p.confrontaContenuto = true
+                    p.dentroDrive = posto.dentro
+                } else {
+                    p = Proposta(categoria: .altroServizio, destino: .lasciatoComE, percorso: [NomiRisultato.altro, s] + posto.dentro,
+                                 motivo: "servizio di Takeout «\(s)» che questa versione non riordina: copiato senza modifiche")
+                }
+            } else {
+                p = Proposta(categoria: .takeout, destino: .lasciatoComE, percorso: [NomiRisultato.altro] + posto.dentro,
+                             motivo: "file di Takeout fuori dai servizi (per esempio l'indice archive_browser.html): copiato senza modifiche")
+            }
+            // nomi sicuri sul disco di destinazione
+            if let percorso = p.percorso {
+                var sicuro: [String] = []
+                for c in percorso {
+                    let (n, motivo) = NomiSicuri.nome(c, compatibili: compatibili)
+                    sicuro.append(n)
+                    if let m = motivo { p.nomeCambiato = Testo.unisci(p.nomeCambiato, "«\(Percorsi.nfc(c))»: \(m)") }
+                }
+                p.percorso = sicuro
+                if let a = p.album { p.album = NomiSicuri.nome(a, compatibili: compatibili).nome }
+            }
+            // file che non si possono estrarre: nessuna azione, si dice perché
+            if let v = e.voce, v.cifrata || !v.metodoGestito {
+                p.destino = .nonRiconosciuto
+                p.percorso = nil
+                p.confrontaContenuto = false
+                p.album = nil
+                p.dentroDrive = nil
+                p.motivo = v.cifrata ? "è protetto da password: non posso estrarlo" : "è compresso in un modo che non so leggere: non posso estrarlo"
+            }
+            proposte[k] = p
+        }
+    }
+
+    func propostaFoto(_ k: Int, f: ClassificazioneFoto, date: [Int: DataFoto], partner: Set<Int>) -> Proposta {
+        let e = elementi[k]
+        let dentro = lavoro.posti[k].dentro
+        let sotto = lavoro.sottocartellaFoto(k)
+        let tipo = f.tipoDi[sotto] ?? .radice
+        if TipiFile.eMedia(e.estensione) {
+            let video = TipiFile.eVideo(e.estensione)
+            var percorso = [NomiRisultato.foto]
+            var separata: String?
+            switch tipo {
+            case .archivio: percorso.append(NomiRisultato.archivio); separata = "era nell'Archivio di Google Foto"
+            case .cestino: percorso.append(NomiRisultato.cestino); separata = "era nel Cestino di Google Foto"
+            case .bloccata: percorso.append(NomiRisultato.bloccate); separata = "era nella cartella bloccata"
+            default:
+                if partner.contains(k) { percorso.append(NomiRisultato.partner); separata = "è condivisa dal partner" }
+            }
+            let data = date[k]
+            var motivo: String
+            if let d = data, let g = Giorno(testo: d.giorno) {
+                percorso += opzioni.schemaFoto.cartelle(g)
+                motivo = "\(video ? "video" : "foto") con data \(g.esteso), " + Self.descrizione(d.fonte)
+            } else {
+                percorso.append(NomiRisultato.senzaData)
+                motivo = "\(video ? "video" : "foto") senza data: niente file di dati con la data di scatto e nessuna data nel nome"
+            }
+            if let s = separata { motivo += "; \(s): la tengo separata dalle altre" }
+            percorso.append(e.nome)
+            var p = Proposta(categoria: video ? .video : .foto, destino: .sistemato, percorso: percorso, motivo: motivo, data: data)
+            p.area = separata == nil ? .alberoFoto : .fotoSeparate
+            switch tipo {
+            case .anno: p.rango = 0
+            case .radice: p.rango = 1
+            case .album: p.rango = 2
+            default: p.rango = 3
+            }
+            p.confrontaContenuto = true
+            if tipo == .album { p.album = sotto }
+            return p
+        }
+        if e.estensione == "json" {
+            // D6 e § 8.1: in Foto/.metadati con lo stesso percorso relativo della foto. Qui il posto provvisorio
+            // (il percorso che aveva dentro Google Foto); quello della foto si sa dopo i doppioni (collocaMetadati).
+            let info = lavoro.infoJSON[k]
+            let motivo: String
+            var percorso = [NomiRisultato.foto, NomiRisultato.metadati] + dentro
+            if let m = fotoDelJSON[k] {
+                motivo = "file di dati della foto «\(elementi[m].nome)» (data, luogo, descrizione): conservato in "
+                    + "Foto/.metadati, nella stessa cartella della foto; la foto resta intatta"
+            } else if info?.album == true && tipo == .album {
+                motivo = "dati dell'album «\(sotto)»: conservati in Foto/.metadati/Album, come la vista dell'album"
+                percorso = [NomiRisultato.foto, NomiRisultato.metadati, NomiRisultato.album, sotto, e.nome]
+            } else if info?.sidecar == true || info == nil {
+                motivo = "file di dati senza la sua foto (forse in una parte mancante): conservato in Foto/.metadati "
+                    + "con il percorso che aveva nel backup"
+            } else {
+                motivo = "file di dati di Google Foto: conservato in Foto/.metadati con il percorso che aveva nel backup"
+            }
+            return Proposta(categoria: .datiFoto, destino: .metadati, percorso: percorso, motivo: motivo)
+        }
+        return Proposta(categoria: .altroFoto, destino: .nonRiconosciuto,
+                        percorso: [NomiRisultato.daControllare] + Percorsi.componenti(e.percorsoNFC),
+                        motivo: "è nella cartella delle foto ma non è né una foto, né un video, né un file di dati: lo metto da parte")
+    }
+
+    static func descrizione(_ f: FonteData) -> String {
+        switch f {
+        case .json: return "presa dal suo file di dati (JSON)"
+        case .jsonOriginale: return "presa dal file di dati dell'originale: è una versione modificata"
+        case .jsonCompagna: return "presa dal file di dati della foto: è il video di una Live Photo"
+        case .stessoNome: return "presa dalla foto con lo stesso nome nella stessa cartella (stesso scatto, per esempio RAW + JPEG)"
+        case .nomeFile: return "scritta nel nome del file"
+        }
+    }
+
+    // MARK: - doppioni (D4: un solo file fisico)
+
+    /// Ordine di precedenza: decide quale copia si tiene fra i doppioni e chi tiene il nome fra i nomi uguali.
+    func chiaveOrdine(_ k: Int) -> ChiaveOrdine {
+        let p = proposte[k]
+        let e = elementi[k]
+        return ChiaveOrdine(percorso: p.percorso.map(NomiSicuri.chiave) ?? "", area: p.area.rawValue,
+                            senzaData: p.data == nil && (p.categoria == .foto || p.categoria == .video) ? 1 : 0,
+                            rango: p.rango, origine: e.percorsoNFC, archivio: e.archivio ?? -1, indice: k)
+    }
+
+    /// Precedenza fra copie identiche: prima l'albero delle foto, poi le foto separate, poi Drive;
+    /// prima chi ha una data; poi le cartelle per anno, la radice, gli album; poi il percorso originale.
+    func precede(_ a: Int, _ b: Int) -> Bool {
+        let x = chiaveOrdine(a), y = chiaveOrdine(b)
+        return (x.area, x.senzaData, x.rango, x.origine, x.archivio, x.indice)
+            < (y.area, y.senzaData, y.rango, y.origine, y.archivio, y.indice)
+    }
+
+    /// Foto, video e file di Drive: doppioni per contenuto, anche fra cartelle diverse (mai i file vuoti).
+    mutating func cercaDoppioniPerContenuto() {
+        let perContenuto = elementi.indices.filter {
+            proposte[$0].confrontaContenuto && proposte[$0].percorso != nil && elementi[$0].dimensione > 0
+        }
+        segnaUguali(perContenuto)
+    }
+
+    /// Il file di dati di una foto va in Foto/.metadati con lo stesso percorso relativo della foto
+    /// (spec § 8.1): Foto/2019/2019-07/IMG.JPG → Foto/.metadati/2019/2019-07/IMG.JPG.supplemental-metadata.json.
+    /// Se la foto è un doppione che sta in un album, il suo JSON va accanto alla vista dell'album
+    /// (Foto/.metadati/Album/<album>/): i dati dell'album non si mescolano con quelli della foto dell'anno.
+    /// Il JSON tiene il suo nome; se la foto non ha un posto (illeggibile), resta il percorso che aveva nel backup.
+    mutating func collocaMetadati() {
+        for (j, m) in fotoDelJSON.sorted(by: { $0.key < $1.key }) {
+            guard let pj = proposte[j].percorso, proposte[j].destino == .metadati,
+                  let pf = proposte[m].percorso, pf.count >= 2 else { continue }
+            let cartella: [String]
+            if doppioneDi[m] != nil, let album = proposte[m].album {
+                cartella = [NomiRisultato.album, album]
+            } else {
+                cartella = Array(pf.dropFirst().dropLast())
+            }
+            proposte[j].percorso = [NomiRisultato.foto, NomiRisultato.metadati] + cartella + [pj.last!]
+        }
+    }
+
+    /// Tutti gli altri file: doppioni solo se vanno nello stesso posto del risultato con lo stesso contenuto
+    /// (per esempio lo stesso file in due zip).
+    mutating func cercaDoppioniNelloStessoPosto() {
+        let altri = elementi.indices.filter { !proposte[$0].confrontaContenuto && proposte[$0].percorso != nil }
+        let perPosto = Dictionary(grouping: altri, by: { NomiSicuri.chiave(proposte[$0].percorso!) })
+        for chiave in perPosto.keys.sorted() where perPosto[chiave]!.count > 1 {
+            segnaUguali(perPosto[chiave]!)
+        }
+    }
+
+    /// Fra questi file trova quelli identici (dimensione → CRC-32 → SHA-256) e segna i doppioni.
+    mutating func segnaUguali(_ indici: [Int]) {
+        let perDimensione = Dictionary(grouping: indici, by: { elementi[$0].dimensione })
+        for dimensione in perDimensione.keys.sorted() {
+            let stessi = perDimensione[dimensione]!
+            guard stessi.count > 1 else { continue }
+            var perCRC: [UInt32: [Int]] = [:]
+            for k in stessi {
+                guard let c = crc(k) else { continue }
+                perCRC[c, default: []].append(k)
+            }
+            for c in perCRC.keys.sorted() {
+                let candidati = perCRC[c]!
+                guard candidati.count > 1 else { continue }
+                var perImpronta: [String: [Int]] = [:]
+                for k in candidati {
+                    guard let h = impronta(k) else { continue }
+                    perImpronta[h, default: []].append(k)
+                }
+                for h in perImpronta.keys.sorted() {
+                    let uguali = perImpronta[h]!
+                    guard uguali.count > 1 else { continue }
+                    let tenuto = uguali.min(by: precede)!
+                    for k in uguali where k != tenuto { doppioneDi[k] = tenuto }
+                }
+            }
+        }
+    }
+
+    mutating func crc(_ k: Int) -> UInt32? {
+        if let c = elementi[k].crc ?? crcCalcolati[k] { return c }
+        do {
+            let c = try lavoro.lettore.crc(elementi[k])
+            crcCalcolati[k] = c
+            return c
+        } catch {
+            letturaFallita.append(elementi[k].percorsoNFC)
+            return nil
+        }
+    }
+
+    mutating func impronta(_ k: Int) -> String? {
+        if let h = impronte[k] { return h }
+        var sha = SHA256()
+        do {
+            try lavoro.lettore.scorri(elementi[k]) { sha.aggiungi($0); return true }
+        } catch {
+            letturaFallita.append(elementi[k].percorsoNFC)
+            return nil
+        }
+        let h = SHA256.esadecimale(impronta: sha.fine())
+        impronte[k] = h
+        return h
+    }
+
+    // MARK: - viste (D4: collegamenti, mai copie)
+
+    struct RichiestaVista {
+        let tipo: TipoVista
+        let percorso: [String]
+        /// Indice (in `elementi`) del file che verrà scritto e che la vista mostra.
+        let di: Int
+        let motivo: String
+        let nomeCambiato: String?
+        let ordine: ChiaveVista
+    }
+
+    struct ChiaveVista: Comparable {
+        let percorso: String
+        let tipo: Int
+        let di: Int
+        static func < (a: ChiaveVista, b: ChiaveVista) -> Bool { (a.percorso, a.tipo, a.di) < (b.percorso, b.tipo, b.di) }
+    }
+
+    func richiesteDiViste(foto: ClassificazioneFoto?) -> [RichiestaVista] {
+        var r: [RichiestaVista] = []
+        func aggiungi(_ tipo: TipoVista, _ percorso: [String], di: Int, _ motivo: String, _ cambio: String?) {
+            let ordineTipo = TipoVista.allCases.firstIndex(of: tipo)!
+            r.append(RichiestaVista(tipo: tipo, percorso: percorso, di: di, motivo: motivo, nomeCambiato: cambio,
+                                    ordine: ChiaveVista(percorso: NomiSicuri.chiave(percorso), tipo: ordineTipo, di: di)))
+        }
+        for (k, p) in proposte.enumerated() {
+            guard let percorso = p.percorso else { continue }
+            let fisico = doppioneDi[k] ?? k
+            let nome = percorso.last!
+            // album: Foto/Album/<album>/<nome>
+            if let album = p.album {
+                aggiungi(.album, [NomiRisultato.foto, NomiRisultato.album, album, nome], di: fisico,
+                         "è nell'album «\(album)»", p.nomeCambiato)
+            }
+            // Drive: Documenti/<Tipo>/<AAAA>/<nome> e Documenti/Per contesto/<contesto>/<nome>
+            if let dentro = p.dentroDrive {
+                let e = elementi[k]
+                let tipo = TipiFile.tipoDocumento(e.estensione)
+                let anno = e.modifica.flatMap { Giorno.di($0, fuso: opzioni.fusoOrario) }.map { String(format: "%04d", $0.anno) }
+                aggiungi(.documenti, [NomiRisultato.documenti, tipo, anno ?? NomiRisultato.senzaData, nome], di: fisico,
+                         anno.map { "vista dei documenti per tipo e anno: \(tipo), \($0)" }
+                            ?? "vista dei documenti per tipo: \(tipo), senza data di modifica", p.nomeCambiato)
+                let parole = Self.parole(dentro)
+                for regola in opzioni.regoleContesto {
+                    guard let parola = regola.parole.first(where: { parole.contains(Percorsi.nfc($0).lowercased()) }) else { continue }
+                    let cartella = NomiSicuri.nome(regola.cartella, compatibili: compatibili).nome
+                    aggiungi(.contesto, [NomiRisultato.documenti, NomiRisultato.perContesto, cartella, nome], di: fisico,
+                             "nel nome o nella cartella c'è la parola «\(parola)»", p.nomeCambiato)
+                }
+            }
+            // il posto di un doppione fuori dall'albero delle foto (Drive, foto separate) diventa un collegamento
+            if doppioneDi[k] != nil && p.area != .alberoFoto {
+                aggiungi(.doppione, percorso, di: fisico,
+                         "qui c'era una copia identica di un file già nel piano: un collegamento, non una seconda copia",
+                         p.nomeCambiato)
+            }
+        }
+        return r
+    }
+
+    /// Le parole (intere, in minuscolo) del percorso: «Casa/Bolletta luce.pdf» → casa, bolletta, luce, pdf.
+    static func parole(_ componenti: [String]) -> Set<String> {
+        var r = Set<String>()
+        for c in componenti {
+            for p in Percorsi.nfc(c).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }) { r.insert(String(p)) }
+        }
+        return r
+    }
+
+    // MARK: - file che nasceranno dopo
+
+    func daProdurre(conPosta: Bool) -> [DaProdurre] {
+        var r: [DaProdurre] = []
+        if conPosta {
+            r.append(DaProdurre(a: "\(NomiRisultato.posta)/indice.csv", passo: 7,
+                                descrizione: "elenco dei messaggi: data, mittente, destinatari, oggetto, etichette, allegati"))
+            r.append(DaProdurre(a: "\(NomiRisultato.posta)/\(NomiRisultato.allegati)", passo: 7,
+                                descrizione: "allegati estratti, per anno: \(NomiRisultato.allegati)/AAAA/AAAA-MM-GG – mittente – nomefile"))
+            r.append(DaProdurre(a: "\(NomiRisultato.posta)/Da controllare.mbox", passo: 7,
+                                descrizione: "solo se ci sono messaggi illeggibili: copiati qui, mai scartati"))
+        }
+        r.append(DaProdurre(a: "RAPPORTO.html", passo: 4,
+                            descrizione: "cosa è stato fatto, conti prima e dopo, accettazione"))
+        r.append(DaProdurre(a: "rapporto.json", passo: 4,
+                            descrizione: "lo stesso rapporto per i programmi, con l'elenco dei nomi cambiati"))
+        r.append(DaProdurre(a: ".riordino", passo: 4,
+                            descrizione: "dati di lavoro: indice, piano e registro per riprendere e annullare"))
+        return r
+    }
+
+    func visteHTML(_ viste: [Vista]) -> [DaProdurre] {
+        guard !viste.isEmpty, destinazione?.cloni != true else { return [] }
+        return [DaProdurre(a: "Viste.html", passo: 4,
+                           descrizione: "solo se il disco non sa fare i cloni (exFAT, FAT, NTFS): le viste diventano un indice cliccabile")]
+    }
+
+    // MARK: - conti, spazio, problemi
+
+    func contiDel(voci: [VocePiano], viste: [Vista]) -> Conti {
+        var c = Conti()
+        c.nelBackup = ContoFileByte(file: elementi.count, byte: elementi.reduce(0) { $0 + $1.dimensione })
+        c.ignorati = lavoro.inventario.ignorati.count
+        for t in TipoDestino.allCases { c.perDestino[t.rawValue] = ContoFileByte() }
+        for v in voci {
+            c.conDestino.aggiungi(v.dim)
+            c.perDestino[v.destino.rawValue, default: ContoFileByte()].aggiungi(v.dim)
+            c.perCategoria[v.categoria.rawValue, default: ContoFileByte()].aggiungi(v.dim)
+            if v.destino == .doppione { c.risparmiatiDoppioni.aggiungi(v.dim) }
+            if v.nomeCambiato != nil { c.nomiCambiati += 1 }
+            if (v.categoria == .foto || v.categoria == .video) && v.data == nil && v.a != nil { c.fotoSenzaData += 1 }
+            guard let a = v.a else {
+                if v.destino != .doppione { c.illeggibili += 1 }
+                continue
+            }
+            c.daScrivere.aggiungi(v.dim)
+            if v.azione == .estrai { c.daEstrarre.aggiungi(v.dim) } else { c.daCopiare.aggiungi(v.dim) }
+            c.perCartella[Percorsi.componenti(a).first ?? "", default: ContoFileByte()].aggiungi(v.dim)
+        }
+        for t in TipoVista.allCases { c.viste[t.rawValue] = 0 }
+        for v in viste {
+            c.viste[v.tipo.rawValue, default: 0] += 1
+            if v.nomeCambiato != nil { c.nomiCambiati += 1 }
+        }
+        c.tornano = Self.verifica(voci: voci, viste: viste, elementi: elementi)
+        return c
+    }
+
+    /// L'invariante dei conti (spec § 11.1): ogni file del backup ha uno e un solo destino, le somme tornano,
+    /// due file non finiscono mai nello stesso posto, ogni doppione e ogni vista rimandano a un file che verrà scritto.
+    static func verifica(voci: [VocePiano], viste: [Vista], elementi: [Elemento]) -> Bool {
+        guard voci.count == elementi.count else { return false }
+        guard voci.enumerated().allSatisfy({ $0.offset + 1 == $0.element.n }) else { return false }
+        let byte = elementi.reduce(UInt64(0)) { $0 + $1.dimensione }
+        guard voci.reduce(UInt64(0), { $0 + $1.dim }) == byte else { return false }
+        var perDestino: [TipoDestino: Int] = [:]
+        for v in voci { perDestino[v.destino, default: 0] += 1 }
+        guard perDestino.values.reduce(0, +) == elementi.count else { return false }
+        var posti = Set<String>()
+        var scritti = Set<Int>()
+        for v in voci {
+            if v.destino == .doppione {
+                guard v.a == nil, v.doppioneDi != nil else { return false }
+                continue
+            }
+            if let a = v.a {
+                guard posti.insert(NomiSicuri.chiave(Percorsi.componenti(a))).inserted else { return false }
+                scritti.insert(v.n)
+            } else {
+                guard v.azione == .nessuna else { return false }
+            }
+        }
+        for v in voci where v.destino == .doppione {
+            guard let d = v.doppioneDi, scritti.contains(d) else { return false }
+        }
+        for v in viste {
+            guard scritti.contains(v.di), posti.insert(NomiSicuri.chiave(Percorsi.componenti(v.a))).inserted else { return false }
+        }
+        return true
+    }
+
+    func spazioPer(_ c: Conti) -> Spazio {
+        let margine = Pianificatore.margineDiLavoro
+        let necessario = c.daScrivere.byte + margine
+        var conCloni: UInt64?
+        if destinazione?.stessoVolume == true && destinazione?.cloni == true { conCloni = c.daEstrarre.byte + margine }
+        let libero = destinazione?.liberi
+        let basta = libero.map { $0 >= (conCloni ?? necessario) }
+        var s = "Per la copia nuova servono \(Testo.byte(c.daScrivere.byte)) da scrivere"
+        if c.daEstrarre.file > 0 { s += " (\(Testo.byte(c.daEstrarre.byte)) da estrarre dagli zip)" }
+        s += " più \(Testo.byte(margine)) di margine per lavorare: \(Testo.byte(necessario))."
+        if let cc = conCloni {
+            s += " Il backup già estratto è sullo stesso disco, che sa fare i cloni: ne bastano \(Testo.byte(cc))."
+        }
+        s += " Le viste sono collegamenti e non occupano spazio."
+        if let l = libero, let b = basta {
+            s += " Spazio libero: \(Testo.byte(l)). " + (b ? "Basta." : "NON basta.")
+        } else {
+            s += " Indica la cartella di destinazione per sapere se lo spazio basta."
+        }
+        return Spazio(daScrivere: c.daScrivere.byte, margine: margine, necessario: necessario, necessarioConCloni: conCloni,
+                      libero: libero, basta: basta, spiegazione: s)
+    }
+
+    func problemiDel(voci: [VocePiano], viste: [Vista], conti c: Conti, spazio: Spazio, drive: Bool) -> [Problema] {
+        var p: [Problema] = []
+        func aggiungi(_ g: Problema.Gravita, _ codice: String, _ quanti: Int, _ messaggio: String, _ esempi: [String] = []) {
+            p.append(Problema(gravita: g, codice: codice, messaggio: messaggio, quanti: quanti, esempi: Array(esempi.prefix(5))))
+        }
+        if !c.tornano {
+            aggiungi(.grave, "conti-non-tornano", 1, "I conti del piano non tornano: qualche file non ha un destino. "
+                     + "È un errore del programma: non si può andare avanti.")
+        }
+        if let d = destinazione {
+            if d.esiste && !d.eCartella {
+                aggiungi(.grave, "destinazione-non-cartella", 1, "La destinazione «\(d.percorso)» è un file, non una cartella.")
+            }
+            if d.dentroIlBackup {
+                aggiungi(.grave, "destinazione-nel-backup", 1, "La destinazione è dentro la cartella del backup (o è la stessa): "
+                         + "scegli una cartella fuori dal backup, così il backup resta intatto.")
+            } else if d.contieneIlBackup {
+                aggiungi(.grave, "backup-nella-destinazione", 1, "Il backup sta dentro la cartella di destinazione: "
+                         + "scegli una cartella nuova, fuori dal backup.")
+            }
+            if d.scrivibile == false {
+                aggiungi(.grave, "destinazione-sola-lettura", 1, "Sulla destinazione non si può scrivere (disco in sola lettura o permessi).")
+            }
+            if d.vuota == false {
+                aggiungi(.avviso, "destinazione-non-vuota", 1, "La cartella di destinazione non è vuota: per il riordino scegline una vuota o nuova, "
+                         + "così il risultato non si mescola con altri file.")
+            }
+            if d.stessoVolume == true {
+                aggiungi(.info, "stesso-disco", 1, "La destinazione è sullo stesso disco del backup: va bene, ma un guasto di quel disco "
+                         + "colpirebbe sia il backup sia il risultato.")
+            }
+            if spazio.basta == false {
+                aggiungi(.grave, "spazio-insufficiente", 1, "Lo spazio sulla destinazione non basta: servono \(Testo.byte(spazio.necessarioConCloni ?? spazio.necessario)), "
+                         + "liberi \(Testo.byte(spazio.libero ?? 0)). Libera spazio o scegli un altro disco.")
+            }
+        } else {
+            aggiungi(.info, "spazio-non-controllato", 1, "Non hai indicato la destinazione: non ho controllato lo spazio libero "
+                     + "(servono circa \(Testo.byte(spazio.necessario))).")
+        }
+        if compatibili {
+            aggiungi(.info, "nomi-compatibili", 1, "Uso nomi che vanno bene anche su exFAT e sui dischi Windows: i caratteri \" * : < > ? \\ | "
+                     + "diventano «_» (il piano dice quali nomi cambiano).")
+        }
+        if c.illeggibili > 0 {
+            aggiungi(.grave, "non-estraibili", c.illeggibili, "\(Testo.conta(c.illeggibili, "file non si può", "file non si possono")) estrarre "
+                     + "(password o compressione sconosciuta): nel piano non hanno un posto. Scarica di nuovo quegli zip.",
+                     voci.filter { $0.a == nil && $0.destino != .doppione }.map(\.da))
+        }
+        let daControllare = voci.filter { $0.destino == .nonRiconosciuto && $0.a != nil }
+        if !daControllare.isEmpty {
+            let uno = daControllare.count == 1
+            aggiungi(.avviso, "da-controllare", daControllare.count, "Non so dove mettere \(Testo.conta(daControllare.count, "file", "file")): "
+                     + (uno ? "lo copio" : "li copio") + " in «\(NomiRisultato.daControllare)» con "
+                     + (uno ? "il suo percorso" : "il loro percorso") + ", così non si perde nulla.", daControllare.map(\.da))
+        }
+        if c.fotoSenzaData > 0 {
+            let senza = voci.filter { ($0.categoria == .foto || $0.categoria == .video) && $0.data == nil && $0.a != nil }
+            aggiungi(.info, "foto-senza-data", c.fotoSenzaData, "\(Testo.conta(c.fotoSenzaData, "foto o video è", "foto o video sono")) senza data: "
+                     + "\(c.fotoSenzaData == 1 ? "lo metto" : "li metto") in \(NomiRisultato.foto)/\(NomiRisultato.senzaData).", senza.map(\.da))
+        }
+        let doppioni = c.perDestino[TipoDestino.doppione.rawValue]?.file ?? 0
+        if doppioni > 0 {
+            aggiungi(.info, "doppioni", doppioni, "\(Testo.conta(doppioni, "file è identico", "file sono identici")) a un altro (stessa impronta SHA-256): "
+                     + "tengo un file solo; dove serve, al loro posto c'è un collegamento (\(Testo.byte(c.risparmiatiDoppioni.byte)) in meno da scrivere).",
+                     voci.filter { $0.destino == .doppione }.map(\.da))
+        }
+        if c.nomiCambiati > 0 {
+            aggiungi(.info, "nomi-cambiati", c.nomiCambiati, "\(Testo.conta(c.nomiCambiati, "nome cambia", "nomi cambiano")) perché nella stessa cartella "
+                     + "c'era già un file con lo stesso nome (anche solo con maiuscole diverse) o perché non è valido sul disco: "
+                     + "il piano dice per ognuno il nome originale e quello nuovo.",
+                     voci.filter { $0.nomeCambiato != nil }.compactMap(\.a) + viste.filter { $0.nomeCambiato != nil }.map(\.a))
+        }
+        if !letturaFallita.isEmpty {
+            aggiungi(.avviso, "letture-fallite", letturaFallita.count, "\(Testo.conta(letturaFallita.count, "file non si legge", "file non si leggono")) "
+                     + "per confrontarli con gli altri: li tengo comunque, senza cercare doppioni.", letturaFallita)
+        }
+        if drive {
+            aggiungi(.info, "drive-solo-mio-drive", 0, "Takeout esporta solo «Il mio Drive»: i file «Condivisi con me» e i Drive condivisi "
+                     + "non ci sono, ma non è una perdita.")
+        }
+        return p
+    }
+}
+
+/// Ordine fisso per i nomi: prima il posto nel risultato, poi la precedenza fra copie.
+struct ChiaveOrdine: Comparable {
+    let percorso: String
+    let area: Int
+    let senzaData: Int
+    let rango: Int
+    let origine: String
+    let archivio: Int
+    let indice: Int
+
+    static func < (a: ChiaveOrdine, b: ChiaveOrdine) -> Bool {
+        if a.percorso != b.percorso { return a.percorso < b.percorso }
+        return (a.area, a.senzaData, a.rango, a.origine, a.archivio, a.indice)
+            < (b.area, b.senzaData, b.rango, b.origine, b.archivio, b.indice)
+    }
+}
+
+extension Giorno {
+    /// Da «AAAA-MM-GG».
+    init?(testo: String) {
+        let p = testo.split(separator: "-")
+        guard p.count == 3, let a = Int(p[0]), let m = Int(p[1]), let g = Int(p[2]) else { return nil }
+        self.init(anno: a, mese: m, giorno: g)
+    }
+}
+
+extension Testo {
+    /// Unisce due motivi con «; ».
+    static func unisci(_ a: String?, _ b: String) -> String { a.map { $0 + "; " + b } ?? b }
+}
+
+extension TipiFile {
+    /// Il tipo per la vista «Documenti/<Tipo>/» (spec § 8.4).
+    public static func tipoDocumento(_ estensione: String) -> String {
+        switch estensione {
+        case "pdf": return "PDF"
+        case "doc", "docx", "odt", "rtf", "txt", "md", "pages": return "Testi"
+        case "xls", "xlsx", "ods", "csv", "numbers": return "Fogli"
+        case "ppt", "pptx", "odp", "key": return "Presentazioni"
+        case "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz": return "Archivi"
+        case "mp3", "m4a", "wav", "aac", "flac", "ogg", "aiff", "aif": return "Audio"
+        default:
+            if eImmagine(estensione) { return "Immagini" }
+            if eVideo(estensione) { return "Video" }
+            return "Altro"
+        }
+    }
+}

@@ -21,10 +21,34 @@ public struct Elemento: Sendable {
     public let voce: VoceZip?
     /// Recuperato leggendo uno zip troncato.
     public let recuperato: Bool
+    /// Data di modifica: del file sciolto, oppure scritta nello zip (serve alla vista «Documenti per anno»).
+    public var modifica: DataModifica? = nil
 
     public var nome: String { Percorsi.nome(percorsoNFC) }
     public var cartella: String { Percorsi.cartella(percorsoNFC) }
     public var estensione: String { Percorsi.estensione(nome) }
+}
+
+/// Data di modifica di un file, così come si conosce.
+public enum DataModifica: Sendable, Equatable {
+    /// Istante preciso in secondi Unix (file sciolto, oppure campo «tempo esteso» dello zip).
+    case istante(Int64)
+    /// Data MS-DOS dello zip: è l'ora locale di chi ha creato lo zip, senza fuso orario.
+    case locale(anno: Int, mese: Int, giorno: Int)
+
+    /// Dalla data MS-DOS (bit 15-9 anno dal 1980, 8-5 mese, 4-0 giorno); nil se non è una data valida.
+    static func dos(_ data: UInt16) -> DataModifica? {
+        let anno = 1980 + Int(data >> 9)
+        let mese = Int((data >> 5) & 0x0F)
+        let giorno = Int(data & 0x1F)
+        guard data != 0, (1...12).contains(mese), (1...31).contains(giorno) else { return nil }
+        return .locale(anno: anno, mese: mese, giorno: giorno)
+    }
+
+    static func di(_ v: VoceZip) -> DataModifica? {
+        if let u = v.modificaUnix { return .istante(u) }
+        return dos(v.dataDOS)
+    }
 }
 
 public enum StatoArchivio: String, Codable, Sendable {
@@ -91,7 +115,7 @@ public struct Inventario: Sendable {
         guard let giro = FileManager.default.enumerator(atPath: cartella.path) else {
             throw ErroreAnalisi.cartellaIlleggibile(cartella.path)
         }
-        var sciolti: [(String, UInt64)] = []
+        var sciolti: [(String, UInt64, Date?)] = []
         var zip: [(String, UInt64)] = []
         while let relativo = giro.nextObject() as? String {
             let attributi = giro.fileAttributes ?? [:]
@@ -124,14 +148,15 @@ public struct Inventario: Sendable {
             if Percorsi.estensione(nome) == "zip" {
                 zip.append((relativo, dimensione))
             } else {
-                sciolti.append((relativo, dimensione))
+                sciolti.append((relativo, dimensione, attributi[.modificationDate] as? Date))
             }
         }
         // ordine fisso, qualunque sia il disco
-        for (relativo, dimensione) in sciolti.sorted(by: { $0.0 < $1.0 }) {
+        for (relativo, dimensione, data) in sciolti.sorted(by: { $0.0 < $1.0 }) {
             let nfc = Percorsi.nfc(relativo)
             inv.elementi.append(Elemento(percorso: relativo, percorsoNFC: nfc, nfd: !Percorsi.stessiScalari(relativo, nfc),
-                                         dimensione: dimensione, crc: nil, archivio: nil, voce: nil, recuperato: false))
+                                         dimensione: dimensione, crc: nil, archivio: nil, voce: nil, recuperato: false,
+                                         modifica: data.map { .istante(Int64($0.timeIntervalSince1970.rounded(.down))) }))
         }
         for (relativo, dimensione) in zip.sorted(by: { $0.0 < $1.0 }) {
             inv.aggiungiArchivio(relativo: relativo, dimensione: dimensione)
@@ -183,7 +208,7 @@ public struct Inventario: Sendable {
             let nfc = Percorsi.nfc(v.nome)
             elementi.append(Elemento(percorso: v.nome, percorsoNFC: nfc, nfd: !Percorsi.stessiScalari(v.nome, nfc),
                                      dimensione: v.dimensione, crc: v.crc, archivio: indice, voce: v,
-                                     recuperato: scheda.stato == .troncato))
+                                     recuperato: scheda.stato == .troncato, modifica: DataModifica.di(v)))
         }
         archivi.append(scheda)
     }

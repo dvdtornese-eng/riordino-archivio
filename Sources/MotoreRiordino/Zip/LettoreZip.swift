@@ -53,6 +53,11 @@ public struct VoceZip: Sendable, Hashable {
     public let offsetIntestazione: UInt64
     /// La voce usa i campi ZIP64 (dimensioni o posizione oltre 4 GB).
     public let zip64: Bool
+    /// Data e ora MS-DOS della voce (ora locale di chi ha creato lo zip, senza fuso orario); 0 se mancano.
+    public let dataDOS: UInt16
+    public let oraDOS: UInt16
+    /// Data di modifica precisa (secondi Unix) dal campo «tempo esteso» 0x5455, se lo zip lo scrive.
+    public let modificaUnix: Int64?
 
     public var eCartella: Bool { nome.hasSuffix("/") }
     public var cifrata: Bool { flag & 0x0001 != 0 }
@@ -201,7 +206,8 @@ public final class LettoreZip {
             _ = try b.u16()                              // versione necessaria
             let flag = try b.u16()
             let metodo = try b.u16()
-            _ = try b.u16(); _ = try b.u16()             // ora e data (MS-DOS)
+            let oraDOS = try b.u16()                     // ora MS-DOS
+            let dataDOS = try b.u16()                    // data MS-DOS
             let crc = try b.u32()
             var compressa = UInt64(try b.u32())
             var normale = UInt64(try b.u32())
@@ -218,7 +224,9 @@ public final class LettoreZip {
 
             var usaZip64 = false
             var nomeUnicode: String?
+            var modificaUnix: Int64?
             try Self.scorriExtra(extra) { id, dati in
+                if id == 0x5455 { modificaUnix = Self.tempoEsteso(dati) }
                 if id == 0x0001 {
                     // ZIP64: ci sono solo i campi che nell'intestazione valgono 0xFFFFFFFF, in quest'ordine
                     usaZip64 = true
@@ -239,7 +247,8 @@ public final class LettoreZip {
             let (nome, codifica) = DecodificaNomi.decodifica(nomeGrezzo, flag: flag, nomeUnicode: nomeUnicode)
             voci.append(VoceZip(nome: nome, codifica: codifica, flag: flag, metodo: metodo, crc: crc,
                                 dimensioneCompressa: compressa, dimensione: normale,
-                                offsetIntestazione: offsetLocale + spostamento, zip64: usaZip64 || zip64))
+                                offsetIntestazione: offsetLocale + spostamento, zip64: usaZip64 || zip64,
+                                dataDOS: dataDOS, oraDOS: oraDOS, modificaUnix: modificaUnix))
             n += 1
         }
         return IndiceZip(voci: voci, zip64: zip64 || voci.contains { $0.zip64 })
@@ -260,6 +269,14 @@ public final class LettoreZip {
             i -= 1
         }
         return inesatta
+    }
+
+    /// Campo «tempo esteso» (0x5455): un byte di bandierine, poi la data di modifica in secondi Unix
+    /// (con segno, 32 bit) se la bandierina 1 è accesa.
+    static func tempoEsteso(_ dati: [UInt8]) -> Int64? {
+        guard dati.count >= 5, dati[0] & 0x01 != 0 else { return nil }
+        let v = UInt32(dati[1]) | UInt32(dati[2]) << 8 | UInt32(dati[3]) << 16 | UInt32(dati[4]) << 24
+        return Int64(Int32(bitPattern: v))
     }
 
     static func scorriExtra(_ extra: [UInt8], _ ricevi: (UInt16, [UInt8]) throws -> Void) throws {
@@ -294,7 +311,7 @@ public final class LettoreZip {
             if firma == Self.firmaCentrale || firma == Self.firmaFine { return fine("elenco dei file raggiunto") }
             guard firma == Self.firmaLocale else { return fine("dati non riconosciuti") }
             guard let _ = try? h.u16(), let flag = try? h.u16(), let metodo = try? h.u16(),
-                  let _ = try? h.u32(), let crc = try? h.u32(),
+                  let oraDOS = try? h.u16(), let dataDOS = try? h.u16(), let crc = try? h.u32(),
                   let compressa32 = try? h.u32(), let normale32 = try? h.u32(),
                   let lunghezzaNome = try? h.u16(), let lunghezzaExtra = try? h.u16()
             else { return fine("intestazione illeggibile") }
@@ -308,7 +325,9 @@ public final class LettoreZip {
             var normale = UInt64(normale32)
             var usaZip64 = false
             var nomeUnicode: String?
+            var modificaUnix: Int64?
             try? Self.scorriExtra(extra) { id, dati in
+                if id == 0x5455 { modificaUnix = Self.tempoEsteso(dati) }
                 if id == 0x0001 {
                     usaZip64 = true
                     var z = CursoreByte(dati, da: 0)
@@ -329,7 +348,8 @@ public final class LettoreZip {
             let (nome, codifica) = DecodificaNomi.decodifica(nomeGrezzo, flag: flag, nomeUnicode: nomeUnicode)
             voci.append(VoceZip(nome: nome, codifica: codifica, flag: flag, metodo: metodo, crc: crc,
                                 dimensioneCompressa: compressa, dimensione: normale,
-                                offsetIntestazione: posizione, zip64: usaZip64))
+                                offsetIntestazione: posizione, zip64: usaZip64,
+                                dataDOS: dataDOS, oraDOS: oraDOS, modificaUnix: modificaUnix))
             posizione = fineDati
             if conDescrittore {
                 // descrittore: [firma facoltativa] crc + dimensioni (4+4 oppure 8+8 con ZIP64)

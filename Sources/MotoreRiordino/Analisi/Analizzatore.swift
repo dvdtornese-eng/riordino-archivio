@@ -48,6 +48,33 @@ enum NomiGoogle {
     }
 }
 
+/// Tipo di una sottocartella del servizio Foto di Google.
+enum TipoCartellaFoto { case anno, album, archivio, cestino, bloccata, radice }
+
+/// Le cartelle dei servizi dentro «Takeout/» e i file che contengono (indici in `inventario.elementi`).
+struct ServiziGoogle {
+    var perServizio: [String: [Int]] = [:]
+    /// File fuori da «Takeout/».
+    var fuoriTakeout: [Int] = []
+    /// File direttamente in «Takeout/» (per esempio archive_browser.html).
+    var radiceTakeout: [Int] = []
+    var foto: String?
+    /// «contenuto» se le foto sono riconosciute dai file di dati, «nome» se solo dal nome della cartella.
+    var fotoDa = "contenuto"
+    var posta: String?
+    var drive: String?
+}
+
+/// Le foto di Google: tipo delle sottocartelle, foto e video, file di dati, abbinamento.
+struct ClassificazioneFoto {
+    var tipoDi: [String: TipoCartellaFoto]
+    /// Foto e video (indici in `inventario.elementi`), nello stesso ordine degli esiti dell'abbinamento.
+    var media: [Int]
+    /// File di dati delle foto (JSON «sidecar»), nello stesso ordine usato dall'abbinamento.
+    var sidecar: [Int]
+    var abbinamento: AbbinatoreGoogle.Risultato
+}
+
 /// Dove sta un elemento rispetto a «Takeout/».
 struct Posto {
     /// Il file sta sotto una cartella «Takeout».
@@ -219,36 +246,43 @@ struct Lavoro {
 
     // MARK: - Google
 
-    func riepilogoGoogle() -> RiepilogoGoogle {
-        var r = RiepilogoGoogle()
-        var perServizio: [String: [Int]] = [:]
+    /// Quali cartelle di Takeout sono Foto, Posta e Drive (dal contenuto; i nomi solo come conferma).
+    /// Serve alla scheda e al Pianificatore.
+    func serviziGoogle() -> ServiziGoogle {
+        var g = ServiziGoogle()
         for (k, p) in posti.enumerated() {
-            if !p.sottoTakeout { r.fileFuoriTakeout += 1; continue }
-            guard let s = p.servizio else { r.fileTakeout += 1; continue }
-            perServizio[s, default: []].append(k)
+            if !p.sottoTakeout { g.fuoriTakeout.append(k); continue }
+            guard let s = p.servizio else { g.radiceTakeout.append(k); continue }
+            g.perServizio[s, default: []].append(k)
         }
+        let perServizio = g.perServizio
         // Foto: il servizio con più file di dati di Google Foto (dal contenuto); altrimenti dal nome.
         let conDati = perServizio.mapValues { $0.filter { infoJSON[$0]?.sidecar == true }.count }
-        var servizioFoto: String?
-        var fotoDa = "contenuto"
         if let migliore = conDati.filter({ $0.value > 0 }).max(by: { ($0.value, $1.key) < ($1.value, $0.key) }) {
-            servizioFoto = migliore.key
+            g.foto = migliore.key
         } else if let s = perServizio.keys.sorted().first(where: { NomiGoogle.servizioFoto.contains($0) }) {
-            servizioFoto = s
-            fotoDa = "nome"
+            g.foto = s
+            g.fotoDa = "nome"
         }
         // Posta: il servizio con una mbox di Gmail (dal contenuto); altrimenti dal nome.
-        let servizioPosta = perServizio.keys.sorted().first { s in perServizio[s]!.contains { mboxGmail[$0] == true } }
+        g.posta = perServizio.keys.sorted().first { s in perServizio[s]!.contains { mboxGmail[$0] == true } }
             ?? perServizio.keys.sorted().first { s in
                 NomiGoogle.servizioPosta.contains(s) && perServizio[s]!.contains { elementi[$0].estensione == "mbox" }
             }
         // Drive: non ha un contenuto riconoscibile, si usa il nome. [DA VERIFICARE] il nome italiano.
-        let servizioDrive = perServizio.keys.sorted().first { NomiGoogle.servizioDrive.contains($0) && $0 != servizioFoto && $0 != servizioPosta }
+        g.drive = perServizio.keys.sorted().first { NomiGoogle.servizioDrive.contains($0) && $0 != g.foto && $0 != g.posta }
+        return g
+    }
 
-        if let s = servizioFoto { r.foto = riepilogoFoto(servizio: s, indici: perServizio[s]!, da: fotoDa) }
-        if let s = servizioPosta { r.posta = riepilogoPosta(servizio: s, indici: perServizio[s]!) }
-        if let s = servizioDrive { r.drive = riepilogoDrive(servizio: s, indici: perServizio[s]!) }
-        for (s, indici) in perServizio.sorted(by: { $0.key < $1.key }) where s != servizioFoto && s != servizioPosta && s != servizioDrive {
+    func riepilogoGoogle() -> RiepilogoGoogle {
+        var r = RiepilogoGoogle()
+        let g = serviziGoogle()
+        r.fileFuoriTakeout = g.fuoriTakeout.count
+        r.fileTakeout = g.radiceTakeout.count
+        if let s = g.foto { r.foto = riepilogoFoto(servizio: s, indici: g.perServizio[s]!, da: g.fotoDa) }
+        if let s = g.posta { r.posta = riepilogoPosta(servizio: s, indici: g.perServizio[s]!) }
+        if let s = g.drive { r.drive = riepilogoDrive(servizio: s, indici: g.perServizio[s]!) }
+        for (s, indici) in g.perServizio.sorted(by: { $0.key < $1.key }) where s != g.foto && s != g.posta && s != g.drive {
             var a = ServizioAltro(cartella: s)
             a.file = indici.count
             a.byte = indici.reduce(0) { $0 + elementi[$1].dimensione }
@@ -258,13 +292,13 @@ struct Lavoro {
         return r
     }
 
-    enum TipoCartellaFoto { case anno, album, archivio, cestino, bloccata, radice }
+    /// Sottocartella di primo livello dentro il servizio delle foto ("" per i file nella radice del servizio).
+    func sottocartellaFoto(_ k: Int) -> String { posti[k].dentro.count > 1 ? posti[k].dentro[0] : "" }
 
-    func riepilogoFoto(servizio: String, indici: [Int], da: String) -> RiepilogoFotoGoogle {
-        var f = RiepilogoFotoGoogle(cartella: servizio, riconosciutaDa: da)
-        // sottocartella di primo livello dentro il servizio ("" per i file nella radice del servizio)
-        func sotto(_ k: Int) -> String { posti[k].dentro.count > 1 ? posti[k].dentro[0] : "" }
-        let perSotto = Dictionary(grouping: indici, by: sotto)
+    /// Tipo di ogni sottocartella del servizio Foto, foto e file di dati, abbinamento foto ↔ JSON.
+    /// Serve alla scheda e al Pianificatore.
+    func classificaFoto(indici: [Int]) -> ClassificazioneFoto {
+        let perSotto = Dictionary(grouping: indici, by: sottocartellaFoto)
         var tipoDi: [String: TipoCartellaFoto] = [:]
         for (nome, membri) in perSotto {
             if nome.isEmpty { tipoDi[nome] = .radice; continue }
@@ -277,14 +311,40 @@ struct Lavoro {
             else if NomiGoogle.eAnno(nome) && !conAlbum { tipoDi[nome] = .anno }
             else { tipoDi[nome] = .album }
         }
-
         var media: [Int] = []
         var sidecar: [Int] = []
         for k in indici {
             let e = elementi[k]
-            if e.nfd { f.nomiNFD += 1 }
             if TipiFile.eMedia(e.estensione) {
                 media.append(k)
+            } else if e.estensione == "json" {
+                if let info = infoJSON[k] {
+                    if info.sidecar { sidecar.append(k) }
+                } else if !InfoJSON.nomiDatiAlbum.contains(e.nome.lowercased()) {
+                    sidecar.append(k)   // illeggibile: dal nome sembra un file di dati
+                }
+            }
+        }
+        let risultato = AbbinatoreGoogle.abbina(
+            media: media.map { AbbinatoreGoogle.Media(cartella: elementi[$0].cartella, nome: elementi[$0].nome) },
+            json: sidecar.map { AbbinatoreGoogle.DatiJSON(cartella: elementi[$0].cartella, nome: elementi[$0].nome,
+                                                           titolo: infoJSON[$0]?.titolo) })
+        return ClassificazioneFoto(tipoDi: tipoDi, media: media, sidecar: sidecar, abbinamento: risultato)
+    }
+
+    func riepilogoFoto(servizio: String, indici: [Int], da: String) -> RiepilogoFotoGoogle {
+        var f = RiepilogoFotoGoogle(cartella: servizio, riconosciutaDa: da)
+        let sotto = sottocartellaFoto
+        let perSotto = Dictionary(grouping: indici, by: sotto)
+        let classificazione = classificaFoto(indici: indici)
+        let tipoDi = classificazione.tipoDi
+
+        let media = classificazione.media
+        let sidecar = classificazione.sidecar
+        for k in indici {
+            let e = elementi[k]
+            if e.nfd { f.nomiNFD += 1 }
+            if TipiFile.eMedia(e.estensione) {
                 if TipiFile.eVideo(e.estensione) { f.video += 1 } else { f.immagini += 1 }
                 if let b = primiByte[k], TipiFile.estensioneSbagliata(e.estensione, primiByte: b) {
                     f.estensioneSbagliata += 1
@@ -296,12 +356,8 @@ struct Lavoro {
                 case .bloccata?: f.bloccate += 1
                 default: break
                 }
-            } else if e.estensione == "json" {
-                if let info = infoJSON[k] {
-                    if info.sidecar { sidecar.append(k) } else if info.album { f.datiAlbum += 1 } else { f.altriJSON += 1 }
-                } else if !InfoJSON.nomiDatiAlbum.contains(e.nome.lowercased()) {
-                    sidecar.append(k)   // illeggibile: dal nome sembra un file di dati
-                }
+            } else if e.estensione == "json", let info = infoJSON[k], !info.sidecar {
+                if info.album { f.datiAlbum += 1 } else { f.altriJSON += 1 }
             }
         }
         f.fileDiDati = sidecar.count
@@ -313,10 +369,7 @@ struct Lavoro {
         f.annoA = anni.max()
 
         // abbinamento foto ↔ JSON
-        let risultato = AbbinatoreGoogle.abbina(
-            media: media.map { AbbinatoreGoogle.Media(cartella: elementi[$0].cartella, nome: elementi[$0].nome) },
-            json: sidecar.map { AbbinatoreGoogle.DatiJSON(cartella: elementi[$0].cartella, nome: elementi[$0].nome,
-                                                           titolo: infoJSON[$0]?.titolo) })
+        let risultato = classificazione.abbinamento
         f.abbinamento.conDatiPropri = risultato.conDatiPropri
         f.abbinamento.datiDellOriginale = risultato.datiDellOriginale
         f.abbinamento.datiDellaFotoCompagna = risultato.datiDellaCompagna
@@ -597,7 +650,8 @@ struct Lavoro {
             if f.abbinamento.senzaDati > 0 {
                 aggiungi(.info, "foto-senza-dati", f.abbinamento.senzaDati,
                          "\(Testo.conta(f.abbinamento.senzaDati, "foto o video non ha", "foto o video non hanno")) il file di dati (JSON): "
-                         + "per la data userò le altre fonti (dati dentro la foto, nome, cartella).", f.abbinamento.esempiSenzaDati)
+                         + "per la data userò le altre fonti (la foto con lo stesso nome, la data nel nome del file); "
+                         + "senza nessuna data va in «Senza data».", f.abbinamento.esempiSenzaDati)
             }
             if f.abbinamento.datiSenzaFoto > 0 {
                 aggiungi(.info, "dati-senza-foto", f.abbinamento.datiSenzaFoto,

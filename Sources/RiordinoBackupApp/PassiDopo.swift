@@ -56,7 +56,13 @@ struct PassoAnteprima: View {
     var body: some View {
         let s = modello.stato
         VStack(alignment: .leading, spacing: 18) {
-            if let o = modello.occupato { InCorso(testo: o) }
+            if let o = modello.occupato {
+                if let l = modello.lettura {
+                    InCorsoConAnnulla(testo: o, fatti: l.fatti, totali: l.totali, annulla: { modello.fermaAnteprima() })
+                } else {
+                    InCorso(testo: o)
+                }
+            }
             if let a = s.avviso { Avviso(tipo: .problema, testo: a) }
             if let p = s.pianoFinale {
                 Riquadro(titolo: "Ecco come sarà il risultato") {

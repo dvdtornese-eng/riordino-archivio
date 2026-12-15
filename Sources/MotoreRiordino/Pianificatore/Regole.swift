@@ -62,6 +62,8 @@ public struct OpzioniPiano: Sendable {
     /// resta veloce anche con decine di GB. Lo spazio stimato è più alto del vero (i doppioni contano due volte):
     /// il piano finale, quello che si esegue, cerca i doppioni come sempre.
     public var soloStima = false
+    /// Solo per la finestra (passo 5): avanzamento della lettura dei doppioni e richiesta di fermarsi.
+    public var controllo: ControlloPiano?
 
     public init() {}
 }

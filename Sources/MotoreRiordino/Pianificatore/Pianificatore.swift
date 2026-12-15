@@ -26,7 +26,9 @@ public enum Pianificatore {
         var lavoro = Lavoro(inventario: inventario, opzioni: opzioni.analisi)
         let analisi = lavoro.esegui()
         var p = Pianificazione(lavoro: lavoro, analisi: analisi, opzioni: opzioni)
-        return (p.piano(), inventario)
+        let piano = p.piano()
+        if p.fermato { throw PianoFermato() }
+        return (piano, inventario)
     }
 
     /// Codice di uscita di «riordino anteprima» (coerente con «riordino analizza»):
@@ -118,6 +120,11 @@ struct Pianificazione {
     /// iCloud: i problemi trovati facendo il piano (date illeggibili, album ambigui, foto nascoste…).
     var problemiICloud: [Problema] = []
     var letturaFallita: [String] = []
+    /// Byte che si potrebbero leggere per i doppioni (stima alta) e byte letti finora: per la barra di avanzamento.
+    var daLeggere: UInt64 = 0
+    var letti: UInt64 = 0
+    /// La persona ha chiesto di fermarsi: da qui in poi non si legge più nulla.
+    var fermato = false
 
     init(lavoro: Lavoro, analisi: Analisi, opzioni: OpzioniPiano) {
         self.lavoro = lavoro
@@ -505,6 +512,10 @@ struct Pianificazione {
     /// Fra questi file trova quelli identici (dimensione → CRC-32 → SHA-256) e segna i doppioni.
     mutating func segnaUguali(_ indici: [Int]) {
         let perDimensione = Dictionary(grouping: indici, by: { elementi[$0].dimensione })
+        // stima alta di quanto si leggerà: solo i file che hanno almeno un file della stessa dimensione
+        for gruppo in perDimensione.values where gruppo.count > 1 {
+            daLeggere += gruppo.reduce(UInt64(0)) { $0 + elementi[$1].dimensione }
+        }
         for dimensione in perDimensione.keys.sorted() {
             let stessi = perDimensione[dimensione]!
             guard stessi.count > 1 else { continue }
@@ -531,8 +542,15 @@ struct Pianificazione {
         }
     }
 
+    /// Se la persona ha chiesto di fermarsi, il piano non legge più niente (chi chiama riceve nil senza errori).
+    mutating func fermaSeRichiesto() -> Bool {
+        if !fermato, opzioni.controllo?.fermatoChiesto == true { fermato = true }
+        return fermato
+    }
+
     mutating func crc(_ k: Int) -> UInt32? {
         if let c = elementi[k].crc ?? crcCalcolati[k] { return c }
+        if fermaSeRichiesto() { return nil }
         do {
             let c = try lavoro.lettore.crc(elementi[k])
             crcCalcolati[k] = c
@@ -545,6 +563,7 @@ struct Pianificazione {
 
     mutating func impronta(_ k: Int) -> String? {
         if let h = impronte[k] { return h }
+        if fermaSeRichiesto() { return nil }
         var sha = SHA256()
         do {
             try lavoro.lettore.scorri(elementi[k]) { sha.aggiungi($0); return true }
@@ -554,6 +573,8 @@ struct Pianificazione {
         }
         let h = SHA256.esadecimale(impronta: sha.fine())
         impronte[k] = h
+        letti += elementi[k].dimensione
+        opzioni.controllo?.progresso(letti: letti, daLeggere: daLeggere)
         return h
     }
 

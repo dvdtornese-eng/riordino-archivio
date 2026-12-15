@@ -444,6 +444,33 @@ final class PianificatoreTests: XCTestCase {
         XCTAssertFalse(righe.contains { $0.contains("2010/") })
         XCTAssertTrue(righe.contains { $0.contains("… 16 altre cartelle (16 file)") })
     }
+
+    /// Il controllo fermato prima di cominciare: niente piano, e nessun file letto per i doppioni.
+    func testFermaLaLetturaDeiDoppioni() throws {
+        var o = opzioni()
+        let controllo = ControlloPiano()
+        controllo.ferma()
+        XCTAssertTrue(controllo.fermatoChiesto)
+        o.controllo = controllo
+        XCTAssertThrowsError(try Pianificatore.pianifica(cartella: cartella("takeout"), opzioni: o)) { errore in
+            XCTAssertTrue(errore is PianoFermato, "\(errore)")
+        }
+    }
+
+    /// Mentre cerca i doppioni, l'avanzamento non supera mai il totale da leggere (e arriva a qualcosa se ci sono doppioni).
+    func testAvanzamentoDellaLetturaNonSuperaIlTotale() throws {
+        final class Raccolta: @unchecked Sendable {
+            var coppie: [(UInt64, UInt64)] = []
+        }
+        let raccolta = Raccolta()
+        var o = opzioni()
+        o.controllo = ControlloPiano(intervallo: 0) { letti, daLeggere in raccolta.coppie.append((letti, daLeggere)) }
+        _ = try Pianificatore.pianifica(cartella: cartella("takeout"), opzioni: o)
+        XCTAssertFalse(raccolta.coppie.isEmpty, "l'archivio finto ha doppioni: deve arrivare un avanzamento")
+        for (letti, daLeggere) in raccolta.coppie {
+            XCTAssertLessThanOrEqual(letti, daLeggere)
+        }
+    }
 }
 
 /// Un piano minimo per provare l'anteprima senza archivio.

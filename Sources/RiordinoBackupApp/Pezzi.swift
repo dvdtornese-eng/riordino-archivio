@@ -4,6 +4,7 @@
 // seguono le impostazioni del Mac. Ogni pezzo ha la sua etichetta per VoiceOver.
 
 import SwiftUI
+import MotoreRiordino
 
 /// Un riquadro con il bordo morbido, per raggruppare.
 struct Riquadro<Contenuto: View>: View {
@@ -167,6 +168,32 @@ struct InCorso: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(testo)
+    }
+}
+
+/// Un lavoro di fondo che si può fermare: barra, quanto si è letto e «Annulla» (per la preparazione dell'anteprima).
+struct InCorsoConAnnulla: View {
+    let testo: String
+    let fatti: UInt64
+    let totali: UInt64
+    let annulla: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(testo).foregroundStyle(.secondary)
+            }
+            if totali > 0 {
+                ProgressView(value: min(1, Double(fatti) / Double(totali)))
+                Text("Guardo i file che potrebbero essere doppioni: \(Testo.byte(fatti)) di \(Testo.byte(totali)). "
+                     + "Non si scrive ancora nulla.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Annulla", action: annulla)
+        }
     }
 }
 

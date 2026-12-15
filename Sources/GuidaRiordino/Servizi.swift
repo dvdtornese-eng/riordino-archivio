@@ -29,11 +29,15 @@ public enum Servizi {
 
     /// Passo 5: il piano con la destinazione scelta. Si rifà solo se la cartella non è quella dei conti del passo 3
     /// (sul posto la cartella è sempre quella: l'albero è lo stesso).
-    public static func pianoFinale(stato: StatoGuida, opzioni: OpzioniPiano = OpzioniPiano()) throws -> Piano? {
+    /// Con `controllo` la finestra vede l'avanzamento della lettura e può fermare il calcolo («Annulla»): in quel caso
+    /// il calcolo lancia `PianoFermato` e non resta niente di scritto.
+    public static func pianoFinale(stato: StatoGuida, opzioni: OpzioniPiano = OpzioniPiano(),
+                                   controllo: ControlloPiano? = nil) throws -> Piano? {
         guard let backup = stato.backup, let destinazione = stato.destinazione else { return nil }
         // Il piano dei conti (passo 3) è «solo stima» e non si riusa: qui si rifà il piano vero, con i doppioni.
         var o = opzioni
         o.destinazione = destinazione
+        o.controllo = controllo
         return try Pianificatore.pianifica(cartella: backup, opzioni: o)
     }
 }

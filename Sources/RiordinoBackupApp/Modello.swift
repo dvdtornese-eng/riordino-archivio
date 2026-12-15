@@ -18,12 +18,22 @@ enum StatoAnnulla {
     case fatto(RiassuntoAnnullamento)
 }
 
+/// A che punto è la lettura dei contenuti per i doppioni, mentre si prepara l'anteprima (byte).
+struct LetturaDoppioni: Equatable {
+    let fatti: UInt64
+    let totali: UInt64
+}
+
 final class ModelloGuida: ObservableObject {
     static let condiviso = ModelloGuida()
 
     @Published private(set) var stato = StatoGuida()
     /// Cosa sta facendo il motore prima di cominciare (analisi, conti, anteprima); nil se niente.
     @Published private(set) var occupato: String?
+    /// Solo mentre si prepara l'anteprima: quanto si è letto per cercare i doppioni (per la barra).
+    @Published private(set) var lettura: LetturaDoppioni?
+    /// Il controllo della preparazione in corso, per il tasto «Annulla».
+    private var controlloAnteprima: ControlloPiano?
     @Published private(set) var avanzamento: Avanzamento?
     /// La pausa è chiesta: il motore si ferma alla fine del file in corso.
     @Published private(set) var pausaChiesta = false
@@ -146,14 +156,33 @@ final class ModelloGuida: ObservableObject {
     private func preparaAnteprima() {
         let istantanea = stato
         let opzioni = opzioniPiano
-        inFondo("Preparo l'anteprima…", { try Servizi.pianoFinale(stato: istantanea, opzioni: opzioni) }) { [weak self] esito in
-            guard let self = self, self.stato.destinazione == istantanea.destinazione else { return }
+        // La lettura dei doppioni può durare: si vede a che punto è e si può fermare («Annulla»), senza scrivere nulla.
+        let controllo = ControlloPiano(intervallo: 0.2) { [weak self] fatti, totali in
+            DispatchQueue.main.async { self?.lettura = LetturaDoppioni(fatti: fatti, totali: totali) }
+        }
+        controlloAnteprima = controllo
+        lettura = LetturaDoppioni(fatti: 0, totali: 0)
+        inFondo("Preparo l'anteprima…", { try Servizi.pianoFinale(stato: istantanea, opzioni: opzioni, controllo: controllo) }) { [weak self] esito in
+            guard let self = self else { return }
+            self.controlloAnteprima = nil
+            self.lettura = nil
+            if case .failure(let e) = esito, e is PianoFermato {
+                // Fermata con «Annulla»: si torna alla scelta della cartella, senza messaggi di errore.
+                _ = self.stato.indietro()
+                return
+            }
+            guard self.stato.destinazione == istantanea.destinazione else { return }
             switch esito {
             case .success(let p?): self.stato.registraPianoFinale(p)
             case .success(nil): self.stato.avviso = "Manca qualcosa: torna indietro e scegli di nuovo."
             case .failure(let e): self.stato.avviso = "Non riesco a preparare l'anteprima: \(e)"
             }
         }
+    }
+
+    /// «Annulla» mentre si preparano i conti del piano: si ferma al file che sta leggendo, senza scrivere nulla.
+    func fermaAnteprima() {
+        controlloAnteprima?.ferma()
     }
 
     /// Una domanda al motore su un filo di fondo; la risposta torna sul filo principale.

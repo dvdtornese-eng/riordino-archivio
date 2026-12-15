@@ -156,6 +156,9 @@ public struct ContiModi: Sendable {
     /// Sul posto si può scegliere: l'anteprima è pronta e lo spazio basta.
     public var sulPostoPossibile: Bool { sulPosto.stato == .anteprima && sulPosto.spazio?.basta == true }
 
+    /// Lo spazio per la copia nuova non basta sul disco proposto (la persona può ancora sceglierne un altro).
+    public var copiaNonBastaSulDiscoProposto: Bool { pianoCopia.spazio.basta == false }
+
     /// Perché sul posto non si può, in parole semplici; nil se si può.
     public var sulPostoNonPossibilePerche: String? {
         if sulPostoPossibile { return nil }
@@ -244,6 +247,12 @@ public struct StatoGuida: Sendable {
     public mutating func registraConti(_ c: ContiModi) {
         conti = c
         if modo == .sulPosto && !c.sulPostoPossibile { modo = .copiaNuova }
+        // Lo spazio della copia non basta e il sul posto si può fare: si propone subito il sul posto (si può cambiare).
+        if c.copiaNonBastaSulDiscoProposto && c.sulPostoPossibile {
+            modo = .sulPosto
+            avviso = "Sul disco proposto lo spazio per la copia nuova non basta. Ti propongo «Sul posto»: "
+                + "non serve un altro disco. Se preferisci la copia nuova, scegli un altro disco al passo dopo."
+        }
     }
 
     public mutating func scegliModo(_ m: Modo) {

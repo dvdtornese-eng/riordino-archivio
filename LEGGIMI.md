@@ -901,12 +901,14 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
    massimo 1000 elementi per zip) e la cartella generica «foto e video senza metadati Apple», che oggi non si
    riconoscono (codice 3); la libreria `.photoslibrary` (§ 16); la schermata «Non è giusto? Scegli tu il tipo»; la
    prova su un export vero di privacy.apple.com (vedi «Per il passo 8» più sotto).
-5. Pagina sul sito (9, parte B): la pagina `server/_privato/app/riordino-backup/index.html` con il pulsante per
-   scaricare e la guida «Apri comunque», le due righe esatte in `FILE_APP_CARTELLA_CONSENTITI` di `server/gate.php`
-   (`riordino-backup/scarica/Riordino-Backup-macOS.dmg` e `riordino-backup/scarica/versione.json`), il nodo in
-   `server/_privato/mappa/nodi.json`, la voce in `apps/apps.json` (telefono `no`, tablet `no`, desktop `completo`) e
-   MailVault archiviata. Ora **non** c'è nessuna pagina e nessun nodo della mappa: il programma per il Mac non entra
-   nel sito finché la parte B non c'è.
+5. Pagina sul sito (9, parte B): la pagina c'è, in `server/_privato/app/riordino-backup/` (`index.html`,
+   `stile.css`, `app.js`: pulsante per scaricare, guida illustrata «Apri comunque», disinstallazione, «Se qualcosa va
+   storto»; sul telefono un avviso al posto del pulsante). Il gate serve di `scarica/` solo i due percorsi esatti di
+   `FILE_APP_CARTELLA_CONSENTITI` (`riordino-backup/scarica/Riordino-Backup-macOS.dmg` e
+   `riordino-backup/scarica/versione.json`). Il nodo della mappa è `app.riordino-backup`, scritto nella voce `nodo`
+   di `apps/apps.json` (telefono `no`, tablet `no`, desktop `completo`) come per GPU Monitor: `nodi.json` non accetta
+   il prefisso `app.`. Restano: l'archiviazione di MailVault, che fa Davide dalla Regia (App Manager, «Togli…»), e
+   la prova della prima apertura su un Mac vero con macOS 13, 14, 15 e 26 [DA VERIFICARE].
 6. Da aggiungere al Pianificatore: la **data dentro il file** (EXIF/QuickTime), che per la spec
    viene prima del JSON; oggi le foto senza JSON e senza data nel nome finiscono in `Senza data` anche se la data ce
    l'hanno dentro. La scelta delle opzioni (schema, parole per contesto) dall'interfaccia.

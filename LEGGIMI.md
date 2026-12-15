@@ -1,10 +1,12 @@
-# Riordino Backup — passi 1 e 2: l'analisi e l'anteprima
+# Riordino Backup — passi 1, 2 e 3: l'analisi, l'anteprima e la copia nuova
 
 Riordino Backup aiuterà a mettere in ordine un backup di **Google Takeout** o una copia di **iCloud Foto**.
 La spec è `analisi-sito/riordino-backup/SPEC-riordino-backup.md` (cartella del progetto). Qui ci sono il **passo 1**
-(il programma guarda la cartella e dice cosa c'è dentro) e il **passo 2** (prepara il piano del riordino e lo mostra
-in anteprima). **Solo lettura**: nessun file dell'utente viene mai scritto, spostato o cancellato, gli zip non
-vengono estratti e la cartella di destinazione si legge soltanto (non viene nemmeno creata).
+(il programma guarda la cartella e dice cosa c'è dentro), il **passo 2** (prepara il piano del riordino e lo mostra
+in anteprima) e il **passo 3** (esegue il piano in modalità «copia nuova»: scrive il risultato in una cartella
+nuova, con registro, ripresa e verifica). Analisi e anteprima sono **solo lettura**. Anche la copia nuova, per il
+backup, è solo lettura: nessun file del backup viene mai scritto, spostato, rinominato o cancellato; si scrive
+**solo dentro la destinazione**.
 
 ## Passo 1: cosa fa l'analisi
 
@@ -115,16 +117,123 @@ Il JSON (`Piano`, `versione: 1`): `file` (una voce per file: `n`, `da` come `zip
 (`tipo` album/documenti/contesto/doppione, `a`, `di` = numero del file mostrato), `daProdurre`, `conti`, `destinazione`,
 `spazio`, `problemi`, `opzioni`, `soloLettura: true`.
 
+## Passo 3: la copia nuova (modalità 1)
+
+`riordino copia <cartella> --destinazione <cartella> [--json]` (con le stesse `--schema`, `--fuso`,
+`--nomi-compatibili` dell'anteprima) rifà il piano ed **esegue** la modalità «copia nuova» (spec § 9.1, § 9.5, § 10,
+§ 11): gli zip si leggono a pezzi (mai un file intero in memoria) e si estraggono, i file sciolti si copiano, tutto
+nella destinazione. Alla fine stampa il rapporto in parole (o in JSON). Il codice è in
+`Sources/MotoreRiordino/Esecutore/`.
+
+**Prima di cominciare** (non si scrive niente se uno di questi non va): il backup deve essere un Takeout
+riordinabile (misto → 2, iCloud → 4, vuoto o sconosciuto → 3), i conti del piano devono tornare, la destinazione
+non può stare dentro il backup né contenerlo (anche con `..` o collegamenti simbolici, controllati anche senza
+distinguere maiuscole e minuscole), deve essere **vuota o non esistere**, oppure contenere `.riordino/` di una copia
+**dello stesso piano** (allora si riprende); lo spazio libero deve bastare per i byte che mancano più 2 GB (§ 9.4,
+altrimenti 5). Una sola copia alla volta per destinazione (`.riordino/blocco`, con `flock`).
+
+### Il recinto: si scrive solo nella destinazione
+
+`Recinto.swift` è **l'unico punto del motore che scrive** (una prova, `testSoloIlRecintoScrive`, cerca nel resto del
+motore le funzioni che scrivono, rinominano o cancellano e fallisce se ne trova). Ogni percorso è fatto di nomi
+semplici (mai `..`, `.`, `/`, nomi vuoti o il carattere nullo) e ogni cartella si apre partendo dalla destinazione,
+un nome alla volta, **senza seguire i collegamenti simbolici** (`openat` con `O_NOFOLLOW`): un collegamento messo
+dentro la destinazione che porta fuori viene rifiutato. Si tolgono soltanto i temporanei del programma
+(`.riordino-parte-…`), mai altri file; si riscrivono soltanto i dati di lavoro del rapporto dentro `.riordino/`.
+In questo passo **non esiste nessuna funzione che toglie file del backup**.
+
+### La scrittura sicura di ogni file (§ 9.5)
+
+1. Riga «intento» nel registro, portata sul disco **prima** di toccare il file.
+2. Temporaneo nuovo nella **stessa cartella** del file finale (`.riordino-parte-f<n>`, creato con `O_EXCL`), con la
+   SHA-256 calcolata mentre si scrive.
+3. Controllo di dimensione, CRC dello zip e (se il piano la conosce) SHA-256 **prima** di dargli il nome.
+4. Data di modifica originale (`futimens`): quella Unix dello zip (campo 0x5455) se c'è, altrimenti la data DOS
+   dello zip letta nel fuso del piano, per i file sciolti quella del file con i nanosecondi.
+5. Scarico sul disco: `F_FULLFSYNC` sul Mac (chiede anche al disco di svuotare la sua memoria), `fsync` altrove.
+6. **Rinomina esclusiva**, mai sopra un file che c'è già:
+   - sul Mac `renameatx_np` con `RENAME_EXCL` (atomica);
+   - su Linux (dove girano le prove) e dove `RENAME_EXCL` non c'è: **collegamento fisico + togli il temporaneo**
+     (`linkat` fallisce se il nome c'è già, poi `unlinkat`). Swift su Linux non espone `renameat2` con
+     `RENAME_NOREPLACE`, per questo si usa il collegamento. Se la corrente manca fra i due passi restano due nomi
+     dello stesso file: alla ripresa il temporaneo si toglie;
+   - solo se il disco non sa fare nemmeno i collegamenti fisici (exFAT, FAT): controllo che il nome sia libero e
+     rinomino. Non è atomico, ma la destinazione è nostra e bloccata. Il modo usato è nel rapporto (`rinomina`).
+7. Scarico della cartella, riga «fatto», **rilettura** del file e riga «verificato» (portata sul disco).
+
+Un errore su un file finisce nel registro con il motivo e il lavoro continua con gli altri (§ 10); il **disco pieno
+ferma tutto** (codice 5, si riprende rilanciando). Ordine del lavoro (§ 10): prima i file di dati delle foto (piccoli),
+poi gli altri, poi foto e video, per ultima la posta.
+
+### Il registro e la ripresa
+
+`.riordino/registro.jsonl`, solo aggiunte, una riga JSON per evento, chiavi in ordine alfabetico:
+
+```
+{"esecuzione":"…","fase":"avvio","t":"2026-12-13T10:41:00Z"}
+{"a":"Foto/2019/2019-07/IMG_1234.JPG","azione":"estrai","crc":"9a1f…","da":"takeout-…-003.zip!Takeout/…/IMG_1234.JPG","dim":2483112,"fase":"intento","n":1042,"parte":".riordino-parte-f1042","t":"…"}
+{"fase":"fatto","n":1042,"sha256":"…","t":"…"}
+{"fase":"verificato","n":1042,"sha256":"…","t":"…"}
+{"fase":"fine","motivo":"completa","t":"…"}
+```
+
+`n` è il numero del file nel piano; le viste clonate usano `vista`, i file prodotti (`Viste.html`) `produci`. Altre
+fasi: `ripresa`, `errore` (con `motivo`). Il registro non si cancella mai da solo e servirà anche ad annullare (passo 5).
+
+**Ripresa**: rilanciando lo stesso comando sulla stessa destinazione (senza opzioni si usano quelle registrate) si
+riparte dal registro. I file «verificati» non si riscrivono; un «intento» senza «fatto» si guarda sul disco: il
+temporaneo si toglie e il file si rifà, a meno che il nome finale ci sia già con il contenuto giusto (interruzione
+dopo la rinomina), e allora si verifica soltanto. Un file nel risultato che **non** ha scritto il programma non si
+tocca mai: va fra quelli da controllare. Una riga tagliata a metà in fondo al registro (corrente mancata mentre si
+scriveva) si salta e si conta (`righeIlleggibili`). Il piano ha un'impronta (SHA-256 del piano in JSON): se il backup
+o le opzioni sono cambiati, la ripresa viene rifiutata invece di mescolare due piani.
+
+Cosa c'è in `.riordino/`: `blocco`, `piano.json` (il piano eseguito), `esecuzione.json` (identità, impronta del piano,
+opzioni), `registro.jsonl`, `rapporto.json` e `rapporto.txt` (rifatti a ogni giro).
+
+**`indice.sqlite`: rimandato al passo 5 (annullamento).** La fonte di verità è il registro JSONL, che si scrive con
+le sole funzioni di sistema e si rilegge in un attimo anche con decine di migliaia di righe; un indice SQLite si può
+ricostruire dal registro in ogni momento. Usarlo già qui avrebbe voluto dire legare il pacchetto alla libreria SQLite
+del sistema anche su Linux (la CI gira nel contenitore `swift:6.0`) senza che la copia ne avesse bisogno.
+
+### Le viste (D4) e `Viste.html`
+
+Album, «Foto del AAAA», documenti per tipo e per contesto e i doppioni fuori dall'albero delle foto sono **viste**:
+non si copiano mai come file in più.
+
+- **`Viste.html`**, nella radice del risultato, si scrive **sempre** (su ogni sistema) quando il piano ha delle viste:
+  una pagina semplice, senza script, con un collegamento **relativo** (`./Foto/…`) per ogni vista verso il file vero.
+  Il suo contenuto dipende solo dal piano: due copie dello stesso backup danno la stessa pagina.
+- **Sul Mac con APFS** ogni vista è anche un **clone** del file vero nel risultato (`clonefileat`, nessun byte in più
+  sul disco), al suo posto (`Foto/Album/<album>/…`). Se il disco non sa clonare (o non è APFS), la vista resta solo
+  nell'indice: nessuna copia di ripiego.
+- I file di dati JSON delle foto vanno in `Foto/.metadati/` (D6), come nel piano.
+
+### La verifica e i conti (§ 11)
+
+Alla fine si **rilegge ogni file scritto** e si confronta con l'impronta registrata; per i file sciolti si rilegge
+anche l'originale nel backup e si confronta la SHA-256. I conti: file e byte **prima** (nel backup) e **dopo** (nel
+risultato), per esito (`scritto`, `doppione`, `non-estraibile`, `da-controllare`, `non-fatto`), e le differenze in
+byte con il motivo (compressione degli zip, doppioni, file non estraibili, da controllare). Si cercano anche i
+temporanei rimasti e i file estranei nel risultato. Il rapporto va in `.riordino/rapporto.json` e
+`.riordino/rapporto.txt` (in italiano). Stato: `completa`, `da-controllare` (codice 7), `fermata` (5) o
+`rifiutata` (1); se i conti non tornano il codice è 1.
+
+`--prova <N>` (solo per le prove, non è nell'aiuto) scrive N file e si ferma a metà del successivo, come se mancasse la
+corrente: esce con 6 lasciando il registro e il temporaneo come li lascerebbe un'interruzione vera.
+
 ## Codici di uscita
 
-| Codice | `analizza` | `anteprima` |
-|---|---|---|
-| 0 | backup riconosciuto (Google o iCloud) | piano pronto |
-| 1 | errore: cartella che non esiste, uso sbagliato | errore, oppure destinazione che non si può usare (è un file, è dentro il backup o lo contiene, è in sola lettura) o conti che non tornano; il piano viene stampato lo stesso |
-| 2 | cartella mista Google + Apple (rifiutata) | come `analizza` |
-| 3 | tipo sconosciuto o cartella vuota | come `analizza` |
-| 4 | — | copia di iCloud Foto: riconosciuta, ma il riordino arriva al passo 8 |
-| 5 | — | lo spazio libero sulla destinazione non basta (se vale anche 1, vince 1) |
+| Codice | `analizza` | `anteprima` | `copia` |
+|---|---|---|---|
+| 0 | backup riconosciuto (Google o iCloud) | piano pronto | copia finita e verificata (anche rilanciata su una copia già finita: non riscrive nulla) |
+| 1 | errore: cartella che non esiste, uso sbagliato | errore, oppure destinazione che non si può usare (è un file, è dentro il backup o lo contiene, è in sola lettura) o conti che non tornano; il piano viene stampato lo stesso | come `anteprima`, più: manca `--destinazione`, destinazione non vuota o con la copia di un altro piano, un'altra copia ci sta lavorando, conti del risultato che non tornano |
+| 2 | cartella mista Google + Apple (rifiutata) | come `analizza` | come `analizza` (non si scrive niente) |
+| 3 | tipo sconosciuto o cartella vuota | come `analizza` | come `analizza` |
+| 4 | — | copia di iCloud Foto: riconosciuta, ma il riordino arriva al passo 8 | come `anteprima` (non si scrive niente) |
+| 5 | — | lo spazio libero sulla destinazione non basta (se vale anche 1, vince 1) | spazio che non basta prima di cominciare (non si scrive niente), oppure disco pieno durante il lavoro (si riprende rilanciando) |
+| 6 | — | — | fermata di prova (`--prova`) |
+| 7 | — | — | finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto) |
 
 ## Come si prova
 
@@ -139,10 +248,28 @@ swift run riordino analizza /tmp/archivio-finto/icloud --json    # iCloud da pri
 swift run riordino analizza /tmp/archivio-finto                  # Google + Apple insieme: «misto», codice 2
 swift run riordino anteprima /tmp/archivio-finto/takeout --fuso Europe/Rome          # l'albero proposto e i conti
 swift run riordino anteprima /tmp/archivio-finto/takeout --destinazione /tmp/nuova --json   # il piano completo
+swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/risultato           # la copia nuova
+cat /tmp/risultato/.riordino/rapporto.txt                                                    # il rapporto
+# interruzione e ripresa:
+swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/ripresa --prova 10  # si ferma: codice 6
+swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/ripresa             # riprende: codice 0
 ```
 
 Su Linux senza Swift installato: `docker run --rm -v "$PWD":/w -w /w swift:6.0 swift test`.
-Le stesse prove girano su GitHub Actions (`.github/workflows/riordino-backup.yml`) a ogni modifica di questa cartella.
+Le stesse prove girano su GitHub Actions (`.github/workflows/riordino-backup.yml`) a ogni modifica di questa cartella;
+lì la copia si esegue anche dal comando sull'archivio finto: copia intera, copia interrotta e ripresa (i due risultati
+devono essere uguali: percorsi, dimensioni, date, SHA-256), il registro ben fatto, rilancio su una copia finita, i
+rifiuti con i loro codici e il backup identico prima e dopo. Il lavoro `prove-mac` (macOS, a mano da «Run workflow»
+con `mac` spuntato) compila ed esegue le prove anche sul Mac, dove ci sono `RENAME_EXCL`, `F_FULLFSYNC` e i cloni.
+
+Le prove della copia (`EsecutoreTests.swift`, `RecintoTests.swift`): tutti i file copiati e verificati con la SHA-256
+dell'originale e le date di modifica; il backup identico byte per byte; i conti che tornano; il registro ben fatto;
+la ripresa dopo un'interruzione a metà file, dopo la rinomina e dopo interruzioni ripetute (risultato uguale a una copia
+senza interruzioni); una riga tagliata in fondo al registro; il rilancio su una copia finita che non riscrive nulla;
+un file messo nel risultato da altri che non si sovrascrive; `Viste.html` con collegamenti validi; le viste senza
+cloni; due copie uguali (nomi deterministici); i tre modi di rinomina; destinazione non vuota, dentro o intorno al
+backup, spazio che non basta, piano diverso, due copie insieme; il recinto (percorsi non validi, collegamenti
+simbolici che portano fuori, mai sopra un file, si tolgono solo i temporanei, solo il recinto scrive).
 
 Le prove controllano i **numeri esatti** della scheda sull'archivio finto e che la cartella analizzata resti
 identica byte per byte (percorsi, dimensioni, date, CRC). Per il piano (`PianificatoreTests.swift`,
@@ -167,7 +294,9 @@ Sources/MotoreRiordino/
   Impronte/                    SHA-256 scritta da zero (su Linux non c'è CryptoKit)
   Pianificatore/               il piano (Piano.swift), le regole (Regole.swift), la destinazione
                                (Destinazione.swift), il Pianificatore e l'anteprima in parole
-Sources/riordino/              il comando `riordino` (analizza, anteprima)
+  Esecutore/                   la copia nuova: Recinto (l'unico che scrive), Registro, Esecutore,
+                               Verificatore, IndiceViste (Viste.html), RapportoCopia (rapporto in JSON e parole)
+Sources/riordino/              il comando `riordino` (analizza, anteprima, copia)
 Tests/MotoreRiordinoTests/     prove (XCTest)
 prove/crea-archivio-finto.py   l'archivio finto (solo libreria standard di Python)
 ```
@@ -177,13 +306,15 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
 
 ## Cosa manca (passi successivi della spec, § 18)
 
-1. `Esecutore` in modalità 1 (copia nuova), registro e verifica dei conti (passo 4): qui nascono anche le viste
-   (cloni su APFS, altrimenti `Viste.html`), `RAPPORTO.html` e `.riordino`.
+1. Della copia nuova mancano ancora: `RAPPORTO.html` nella radice del risultato e l'accettazione dell'utente (§ 12),
+   i pulsanti «Riprova questi» e «Pausa» dell'interfaccia (§ 10), l'indice `indice.sqlite` (rimandato al passo 5,
+   vedi sopra). I file sciolti si copiano sempre, anche quando il backup è già estratto sullo stesso volume APFS e
+   si potrebbero clonare (`spazio.necessarioConCloni` del piano lo prevede): da fare con le prove su un Mac vero.
 2. Annullamento (5). Modalità 2, spostamento sul posto con consenso (6).
 3. Posta (7): `indice.csv`, allegati, messaggi illeggibili.
 4. iCloud (8): il piano per le copie di iCloud Foto (date dai CSV, album, ricordi).
 5. Distribuzione sul Mac e pagina sul sito (9). Ora **non** c'è nessuna pagina e nessun nodo della mappa.
-6. Da aggiungere al Pianificatore prima dell'Esecutore: la **data dentro il file** (EXIF/QuickTime), che per la spec
+6. Da aggiungere al Pianificatore: la **data dentro il file** (EXIF/QuickTime), che per la spec
    viene prima del JSON; oggi le foto senza JSON e senza data nel nome finiscono in `Senza data` anche se la data ce
    l'hanno dentro. La scelta delle opzioni (schema, parole per contesto) dall'interfaccia.
 
@@ -211,3 +342,18 @@ Per il passo 2:
 - [PROPOSTA] da confermare con Davide: la data «dalla foto con lo stesso nome» (RAW + JPEG), i nomi delle cartelle
   scelti qui (`Senza data`, `Bloccate`, `Condivise dal partner`, `Album`, `Da controllare`, `Per contesto`, tutti in
   `NomiRisultato`, un posto solo) e le parole chiave della vista per contesto.
+
+Per il passo 3:
+
+- **Il codice solo-Mac non lo compila la CI automatica** (gira su Linux): `renameatx_np`/`RENAME_EXCL`, `F_FULLFSYNC`,
+  `F_NOCACHE`, `clonefileat`, `st_mtimespec`. È dietro `#if os(macOS)`/`canImport(Darwin)` e si prova con il lavoro
+  manuale `prove-mac`; i cloni (e la loro verifica) non sono mai stati eseguiti su un APFS vero.
+- Quale modo di rinomina funziona su exFAT, FAT e sui dischi di rete (SMB, AFP), e se lì `flock` blocca davvero.
+- La velocità di `F_FULLFSYNC` file per file su un disco esterno con decine di migliaia di foto: la spec (§ 4.3)
+  prevede lo scarico «a gruppi»; qui ogni file si scarica da solo (più lento, più sicuro). Da misurare con la prova di
+  carico (§ 15.2).
+- Il fuso delle date DOS negli zip di Takeout (qui: il fuso del piano) e se Takeout scrive il campo 0x5455 con la data
+  Unix (se c'è, vince).
+- Il disco pieno a metà lavoro è gestito (fermata, codice 5, ripresa) ma non è provato fino in fondo: le prove
+  controllano solo lo spazio che non basta **prima** di cominciare (codice 5, nessun file scritto, destinazione
+  nemmeno creata).

@@ -17,12 +17,14 @@ final class Decompressore {
 
     deinit { inflateEnd(&flusso) }
 
-    /// Decomprime `ingresso` e restituisce i byte prodotti. Dopo la fine del flusso ignora il resto.
-    func aggiungi(_ ingresso: [UInt8]) throws -> [UInt8] {
-        if finito { return [] }
-        var uscita: [UInt8] = []
+    /// Decomprime `ingresso` e passa i byte prodotti a `consegna`, al massimo 64 KB alla volta: anche un file
+    /// molto compresso (mille volte) non riempie mai la memoria. `consegna` risponde `false` per fermarsi;
+    /// la funzione restituisce `false` se ci si è fermati. Dopo la fine del flusso ignora il resto.
+    func aggiungi(_ ingresso: [UInt8], consegna: ([UInt8]) throws -> Bool) throws -> Bool {
+        if finito { return true }
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         var copia = ingresso
+        var continua = true
         try copia.withUnsafeMutableBufferPointer { pezzo in
             flusso.next_in = pezzo.baseAddress
             flusso.avail_in = uInt(pezzo.count)
@@ -36,7 +38,10 @@ final class Decompressore {
                     flusso.next_out = nil
                     return (e, n)
                 }
-                if prodotti > 0 { uscita.append(contentsOf: buffer[0..<prodotti]) }
+                if prodotti > 0, try !consegna(Array(buffer[0..<prodotti])) {
+                    continua = false
+                    return
+                }
                 if esito == Z_STREAM_END { finito = true; return }
                 if esito == Z_BUF_ERROR { return }  // serve altro ingresso
                 guard esito == Z_OK else {
@@ -46,6 +51,13 @@ final class Decompressore {
                 if flusso.avail_in == 0 && prodotti < buffer.count { return }
             }
         }
+        return continua
+    }
+
+    /// Decomprime `ingresso` e restituisce tutti i byte prodotti (solo per pezzi piccoli).
+    func aggiungi(_ ingresso: [UInt8]) throws -> [UInt8] {
+        var uscita: [UInt8] = []
+        _ = try aggiungi(ingresso) { uscita.append(contentsOf: $0); return true }
         return uscita
     }
 }

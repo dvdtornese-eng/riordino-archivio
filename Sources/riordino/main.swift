@@ -3,47 +3,67 @@
 //   riordino analizza <cartella> [--json]
 //   riordino anteprima <cartella> [--destinazione <cartella>] [--json]
 //                      [--schema anno|anno-mese|anno-mese-giorno] [--fuso <fuso orario>] [--nomi-compatibili]
+//   riordino copia <cartella> --destinazione <cartella> [--json]
+//                  [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
 //
 // «analizza» stampa la scheda «Cosa c'è nel tuo backup»; «anteprima» stampa il piano del riordino
 // (dove andrebbe ogni file), in parole o in JSON. Nessuno dei due scrive qualcosa: né nel backup,
 // né nella destinazione (che si legge soltanto, per lo spazio libero e per sapere se è vuota).
+// «copia» esegue il piano in modalità «copia nuova» (spec § 9.1): scrive il risultato SOLO nella destinazione
+// (vuota o nuova), con il registro e il rapporto in <destinazione>/.riordino/. Il backup si legge soltanto.
+// Rilanciato sulla stessa destinazione riprende da dove era rimasto (senza opzioni usa quelle registrate).
+// --prova <N> (solo per le prove, non è nell'aiuto): scrive N file e si ferma a metà del successivo, come se
+// mancasse la corrente; esce con 6 e lascia il registro e il temporaneo come li lascerebbe un'interruzione vera.
 //
-// Codici di uscita (gli stessi per i due comandi, dove hanno senso):
-//   0  tutto bene: backup riconosciuto (analizza); piano pronto (anteprima)
-//   1  errore: cartella che non esiste, comando sbagliato; per anteprima anche destinazione che non
-//      si può usare (è un file, è dentro il backup, contiene il backup, è in sola lettura) o conti
-//      del piano che non tornano. Il piano, se c'è, viene stampato lo stesso.
+// Codici di uscita (gli stessi per i tre comandi, dove hanno senso):
+//   0  tutto bene: backup riconosciuto (analizza); piano pronto (anteprima); copia finita e verificata (copia)
+//   1  errore: cartella che non esiste, comando sbagliato; per anteprima e copia anche destinazione che non
+//      si può usare (è un file, è dentro il backup, contiene il backup, è in sola lettura, non è vuota,
+//      contiene una copia di un altro piano, un'altra copia ci sta lavorando) o conti che non tornano.
+//      Il piano, se c'è, viene stampato lo stesso.
 //   2  cartella mista Google + Apple (rifiutata)
 //   3  cartella vuota o backup non riconosciuto
-//   4  solo anteprima: copia di iCloud Foto, riconosciuta ma non ancora riordinabile (passo 8 della spec)
-//   5  solo anteprima: lo spazio libero sulla destinazione non basta (1 vince su 5)
+//   4  anteprima e copia: copia di iCloud Foto, riconosciuta ma non ancora riordinabile (passo 8 della spec)
+//   5  anteprima e copia: lo spazio libero sulla destinazione non basta (1 vince su 5); per copia anche
+//      disco pieno durante il lavoro (si riprende rilanciando)
+//   6  solo copia: fermata di prova (--prova), come se mancasse la corrente; si riprende rilanciando
+//   7  solo copia: finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto)
 
 import Foundation
 import MotoreRiordino
 
 let aiuto = """
-Riordino Backup — analisi e anteprima, in sola lettura.
+Riordino Backup — analisi, anteprima e copia nuova.
 
 Uso:
   riordino analizza <cartella> [--json]
   riordino anteprima <cartella> [--destinazione <cartella>] [--json]
+  riordino copia <cartella> --destinazione <cartella> [--json]
 
   <cartella>        la cartella con il backup (zip di Google Takeout o copia di iCloud Foto)
   --json            scrive il risultato in JSON invece che in parole
-  --destinazione    dove andrebbe il risultato: la leggo soltanto, per lo spazio libero
-                    e per sapere se è vuota (può anche non esistere ancora)
+  --destinazione    dove va il risultato. Con anteprima la leggo soltanto (spazio libero, se è
+                    vuota; può anche non esistere ancora). Con copia ci scrivo il risultato:
+                    deve essere vuota, o non esistere ancora, o contenere la copia da riprendere
 
-Opzioni dell'anteprima:
+Opzioni dell'anteprima e della copia:
   --schema anno | anno-mese | anno-mese-giorno
                     come dividere le foto per data (predefinito: anno-mese)
   --fuso <nome>     fuso orario delle date, per esempio Europe/Rome (predefinito: quello del computer)
   --nomi-compatibili
                     sostituisce nei nomi i caratteri che exFAT e i dischi Windows non accettano
 
-Codici di uscita: 0 tutto bene, 1 errore, 2 cartella mista Google + Apple, 3 cartella vuota o non
-riconosciuta, 4 iCloud Foto non ancora riordinabile, 5 spazio insufficiente sulla destinazione.
+La copia nuova scrive il risultato solo nella destinazione, che deve essere vuota (o non esistere
+ancora): ogni file si scrive, si verifica e prende il suo nome senza mai sovrascriverne un altro.
+Il registro e il rapporto stanno in <destinazione>/.riordino/. Se la copia si interrompe, rilancia
+lo stesso comando: riprende da dove era rimasta (senza opzioni usa quelle della prima volta).
 
-Nel backup e nella destinazione non viene scritto, spostato o cancellato nulla.
+Codici di uscita: 0 tutto bene, 1 errore, 2 cartella mista Google + Apple, 3 cartella vuota o non
+riconosciuta, 4 iCloud Foto non ancora riordinabile, 5 spazio insufficiente sulla destinazione,
+6 copia fermata per prova, 7 copia finita con file da controllare.
+
+Nel backup non viene mai scritto, spostato o cancellato nulla; analizza e anteprima non scrivono
+nemmeno nella destinazione.
 """
 
 func esci(_ messaggio: String, codice: Int32) -> Never {
@@ -85,7 +105,7 @@ if argomenti.isEmpty || argomenti.contains("-h") || argomenti.contains("--help")
     exit(argomenti.isEmpty ? 1 : 0)
 }
 let comando = argomenti.removeFirst()
-guard comando == "analizza" || comando == "anteprima" else {
+guard ["analizza", "anteprima", "copia"].contains(comando) else {
     esci("Comando sconosciuto. Scrivi «riordino --help» per l'aiuto.", codice: 1)
 }
 let inJSON = argomenti.contains("--json")
@@ -111,17 +131,19 @@ if comando == "analizza" {
     }
 }
 
-// MARK: - anteprima
+// MARK: - anteprima e copia
 
 var opzioni = OpzioniPiano()
 if let d = valore(di: "--destinazione", in: &argomenti) { opzioni.destinazione = percorso(d) }
-if let s = valore(di: "--schema", in: &argomenti) {
+let schemaIndicato = valore(di: "--schema", in: &argomenti)
+if let s = schemaIndicato {
     guard let schema = SchemaFoto(rawValue: s) else {
         esci("Schema sconosciuto «\(s)»: scegli fra anno, anno-mese, anno-mese-giorno.", codice: 1)
     }
     opzioni.schemaFoto = schema
 }
-if let f = valore(di: "--fuso", in: &argomenti) {
+let fusoIndicato = valore(di: "--fuso", in: &argomenti)
+if let f = fusoIndicato {
     guard let fuso = TimeZone(identifier: f) else {
         esci("Fuso orario sconosciuto «\(f)». Esempio: Europe/Rome.", codice: 1)
     }
@@ -131,16 +153,62 @@ if argomenti.contains("--nomi-compatibili") {
     opzioni.nomiCompatibili = true
     argomenti.removeAll { $0 == "--nomi-compatibili" }
 }
+// solo per le prove: ferma la copia dopo N file, come se mancasse la corrente
+let prova = comando == "copia" ? valore(di: "--prova", in: &argomenti) : nil
 guard argomenti.count == 1, !argomenti[0].hasPrefix("--") else {
-    esci("Indica una sola cartella. Esempio: riordino anteprima ~/Downloads/Takeout --destinazione /Volumes/Disco/Riordino",
+    esci("Indica una sola cartella. Esempio: riordino \(comando) ~/Downloads/Takeout --destinazione /Volumes/Disco/Riordino",
          codice: 1)
 }
 
-let piano: Piano
-do {
-    piano = try Pianificatore.pianifica(cartella: percorso(argomenti[0]), opzioni: opzioni)
-} catch {
-    esci("\(error)", codice: 1)
+if comando == "anteprima" {
+    let piano: Piano
+    do {
+        piano = try Pianificatore.pianifica(cartella: percorso(argomenti[0]), opzioni: opzioni)
+    } catch {
+        esci("\(error)", codice: 1)
+    }
+    if inJSON { scriviJSON(piano) } else { print(Anteprima.testo(piano), terminator: "") }
+    exit(Pianificatore.codiceDiUscita(piano))
 }
-if inJSON { scriviJSON(piano) } else { print(Anteprima.testo(piano), terminator: "") }
-exit(Pianificatore.codiceDiUscita(piano))
+
+// MARK: - copia
+
+guard let destinazione = opzioni.destinazione else {
+    esci("Per la copia serve la cartella del risultato: --destinazione <cartella> (vuota o nuova).", codice: 1)
+}
+// ripresa: le opzioni non indicate sono quelle registrate la prima volta (il piano deve essere lo stesso)
+if let iniziata = Esecutore.esecuzioneIniziata(destinazione: destinazione) {
+    if schemaIndicato == nil { opzioni.schemaFoto = iniziata.opzioni.schemaFoto }
+    if fusoIndicato == nil, let f = TimeZone(identifier: iniziata.opzioni.fusoOrario) { opzioni.fusoOrario = f }
+    if opzioni.nomiCompatibili == nil { opzioni.nomiCompatibili = iniziata.opzioni.nomiCompatibili }
+    opzioni.regoleContesto = iniziata.opzioni.regoleContesto
+    FileHandle.standardError.write(Data("Riprendo la copia cominciata il \(iniziata.inizio) (UTC).\n".utf8))
+}
+var esecuzione = OpzioniEsecuzione(piano: opzioni)
+if let p = prova {
+    guard let n = Int(p), n >= 0 else { esci("Dopo --prova serve un numero di file (0 o più).", codice: 1) }
+    esecuzione.interruzione = Interruzione(dopoFile: n, punto: .aMetaFile)
+}
+
+// avanzamento su stderr, al massimo una riga al secondo
+var ultimaRiga = Date.distantPast
+func mostra(_ a: Avanzamento) {
+    let adesso = Date()
+    guard adesso.timeIntervalSince(ultimaRiga) >= 1 || a.fileFatti == a.fileTotali else { return }
+    ultimaRiga = adesso
+    let riga = "  \(Testo.numero(a.fileFatti)) / \(Testo.numero(a.fileTotali)) file, "
+        + "\(Testo.byte(a.byteFatti)) / \(Testo.byte(a.byteTotali))\n"
+    FileHandle.standardError.write(Data(riga.utf8))
+}
+
+let rapporto: RapportoCopia
+do {
+    rapporto = try Esecutore.copia(cartella: percorso(argomenti[0]), opzioni: esecuzione, avanzamento: mostra)
+} catch is InterruzioneSimulata {
+    esci("Fermata di prova dopo \(prova ?? "?") file, come se mancasse la corrente. Rilancia lo stesso comando "
+         + "senza --prova: la copia riprende da dove era rimasta.", codice: 6)
+} catch {
+    esci("La copia si è fermata per un errore: \(error). Rilancia lo stesso comando per riprendere.", codice: 1)
+}
+if inJSON { scriviJSON(rapporto) } else { print(TestoCopia.testo(rapporto), terminator: "") }
+exit(rapporto.codice)

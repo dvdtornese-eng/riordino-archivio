@@ -378,8 +378,9 @@ public final class LettoreZip {
         return voce.offsetIntestazione + 30 + n + e
     }
 
-    /// Passa il contenuto della voce, a pezzi, a `ricevi` (che risponde `false` per fermarsi).
-    /// Se si arriva in fondo controlla dimensione e CRC.
+    /// Passa il contenuto della voce, a pezzi, a `ricevi` (che risponde `false` per fermarsi): mai il file intero
+    /// in memoria. Se si arriva in fondo controlla dimensione e CRC (un errore arriva DOPO l'ultimo pezzo: chi
+    /// scrive i pezzi da qualche parte deve buttarli se `scorri` lancia un errore).
     public func scorri(_ voce: VoceZip, pezzo: Int = 256 * 1024, _ ricevi: ([UInt8]) throws -> Bool) throws {
         guard !voce.cifrata else { throw ErroreZip.cifrato }
         guard voce.metodoGestito else { throw ErroreZip.metodoNonGestito(voce.metodo) }
@@ -394,12 +395,22 @@ public final class LettoreZip {
             let grezzo = try leggiByte(da: inizio + letti, quanti: quanti)
             guard grezzo.count == quanti else { throw ErroreZip.datiIncompleti }
             letti += UInt64(quanti)
-            let dati = try decompressore?.aggiungi(grezzo) ?? grezzo
-            if dati.isEmpty { continue }
-            crc.aggiungi(dati)
-            prodotti += UInt64(dati.count)
-            if prodotti > voce.dimensione { throw ErroreZip.datiRovinati("più dati di quelli dichiarati") }
-            if try !ricevi(dati) { return }
+            if let d = decompressore {
+                // i byte decompressi arrivano a pezzi da 64 KB al massimo: la memoria resta piccola
+                let continua = try d.aggiungi(grezzo) { dati in
+                    crc.aggiungi(dati)
+                    prodotti += UInt64(dati.count)
+                    if prodotti > voce.dimensione { throw ErroreZip.datiRovinati("più dati di quelli dichiarati") }
+                    return try ricevi(dati)
+                }
+                if !continua { return }
+            } else {
+                if grezzo.isEmpty { continue }
+                crc.aggiungi(grezzo)
+                prodotti += UInt64(grezzo.count)
+                if prodotti > voce.dimensione { throw ErroreZip.datiRovinati("più dati di quelli dichiarati") }
+                if try !ricevi(grezzo) { return }
+            }
         }
         if let d = decompressore, !d.finito, voce.dimensione > 0 {
             throw ErroreZip.datiRovinati("flusso compresso interrotto")

@@ -14,11 +14,17 @@ public enum Pianificatore {
     public static let margineDiLavoro: UInt64 = 2_000_000_000
 
     public static func pianifica(cartella: URL, opzioni: OpzioniPiano = OpzioniPiano()) throws -> Piano {
+        try pianificaConInventario(cartella: cartella, opzioni: opzioni).piano
+    }
+
+    /// Il piano e l'inventario da cui è nato: la voce `n` del piano è l'elemento `n - 1` dell'inventario
+    /// (l'Esecutore legge da lì i byte di ogni file).
+    static func pianificaConInventario(cartella: URL, opzioni: OpzioniPiano) throws -> (piano: Piano, inventario: Inventario) {
         let inventario = try Inventario.crea(cartella: cartella)
         var lavoro = Lavoro(inventario: inventario, opzioni: opzioni.analisi)
         let analisi = lavoro.esegui()
         var p = Pianificazione(lavoro: lavoro, analisi: analisi, opzioni: opzioni)
-        return p.piano()
+        return (p.piano(), inventario)
     }
 
     /// Codice di uscita di «riordino anteprima» (coerente con «riordino analizza»):
@@ -122,7 +128,8 @@ struct Pianificazione {
             .sorted { chiaveOrdine($0) < chiaveOrdine($1) }
         var riservatore = Riservatore(cartelleDi: fisici.map { proposte[$0].percorso! } + richiesteViste.map(\.percorso)
                                       + produrre.map { Percorsi.componenti($0.a) })
-        _ = riservatore.assegna(produrre.map { Percorsi.componenti($0.a) })
+        // anche il nome dell'indice delle viste resta libero (nasce solo se ci sono viste)
+        _ = riservatore.assegna(produrre.map { Percorsi.componenti($0.a) } + [[NomiRisultato.indiceViste]])
         let assegnati = riservatore.assegna(fisici.map { proposte[$0].percorso! })
         var finale: [Int: [String]] = [:]
         for (i, k) in fisici.enumerated() { finale[k] = assegnati[i] }
@@ -593,9 +600,10 @@ struct Pianificazione {
     }
 
     func visteHTML(_ viste: [Vista]) -> [DaProdurre] {
-        guard !viste.isEmpty, destinazione?.cloni != true else { return [] }
-        return [DaProdurre(a: "Viste.html", passo: 4,
-                           descrizione: "solo se il disco non sa fare i cloni (exFAT, FAT, NTFS): le viste diventano un indice cliccabile")]
+        guard !viste.isEmpty else { return [] }
+        return [DaProdurre(a: NomiRisultato.indiceViste, passo: 4,
+                           descrizione: "indice cliccabile di tutte le viste, che portano ai file veri; sui dischi che sanno "
+                               + "fare i cloni (APFS) le viste sono anche nelle loro cartelle, altrove solo qui")]
     }
 
     // MARK: - conti, spazio, problemi

@@ -84,6 +84,8 @@ public enum NomiRisultato {
     public static let partner = "Condivise dal partner"
     public static let perContesto = "Per contesto"
     public static let allegati = "Allegati"
+    /// Indice cliccabile delle viste, dove il disco non sa fare i cloni (D4).
+    public static let indiceViste = "Viste.html"
 }
 
 // MARK: - giorni e date nei nomi

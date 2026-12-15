@@ -10,7 +10,18 @@
 //
 // `n` è il numero del file nel piano; le viste clonate usano `vista`, i file prodotti (Viste.html) `produci`.
 // Le chiavi sono in ordine alfabetico (JSON sempre uguale a sé stesso). Il registro non si cancella mai da solo
-// (§ 9.5 regola 5) e serve a riprendere (questo passo) e ad annullare (passo 5).
+// (§ 9.5 regola 5) e serve a riprendere e ad annullare.
+//
+// ANNULLAMENTO (passo 5, Annullatore.swift): le sue righe si aggiungono allo stesso registro, in fondo.
+//   {"esecuzione":"…","fase":"annulla","t":"…"}                                   inizio (o ripresa) di un annullamento
+//   {"a":"Foto/2019/2019-07/IMG_1234.JPG","dim":2483112,"fase":"togli","n":1042,"sha256":"…","t":"…"}
+//   {"fase":"tolto","n":1042,"t":"…"}                                              intento di rimozione → rimosso
+//   {"a":"…","fase":"tenuto","motivo":"…","n":1042,"t":"…"}                         non tolto, da controllare
+//   {"a":"Foto/2019/.riordino-parte-f7","azione":"temporaneo","fase":"togli","t":"…"} (e «tolto»)
+//   {"a":"Foto/2019/2019-07","azione":"cartella","fase":"tolto","t":"…"}            cartella vuota tolta
+//   {"fase":"fine-annullamento","motivo":"completo","t":"…"}
+// «togli» si porta sul disco PRIMA di togliere il file; «tolto» insieme alla riga dopo (se manca, alla ripresa si
+// guarda il disco: il file non c'è più = tolto).
 //
 // Portare sul disco: la riga «intento» subito (F_FULLFSYNC sul Mac), «fatto» insieme a «verificato» (una sola
 // volta per file). Così: se c'è «verificato», il file era già intero sul disco; se c'è solo «intento», alla ripresa
@@ -30,6 +41,16 @@ public enum FaseRegistro: String, Codable, Sendable {
     case errore
     /// Fine di un giro (anche con file da controllare).
     case fine
+    /// Inizio (o ripresa) di un annullamento.
+    case annulla
+    /// Intento di rimozione: scritto e portato sul disco PRIMA di togliere il file.
+    case togli
+    /// Il file (o il temporaneo, o la cartella vuota) è stato tolto.
+    case tolto
+    /// Il file NON si è tolto (cambiato, sostituito, originale sparito…): il motivo è nella riga.
+    case tenuto
+    /// Fine di un giro di annullamento.
+    case fineAnnullamento = "fine-annullamento"
 }
 
 public struct RigaRegistro: Codable, Sendable, Equatable {
@@ -81,6 +102,17 @@ public struct RigaRegistro: Codable, Sendable, Equatable {
         if let p = produci { return .prodotto(p) }
         return nil
     }
+
+    /// Una riga che parla di un'operazione (file del piano, vista, file prodotto).
+    init(_ k: ChiaveOperazione, t: String, fase: FaseRegistro, a: String? = nil, dim: UInt64? = nil,
+         sha256: String? = nil, motivo: String? = nil) {
+        self.init(t: t, fase: fase, a: a, dim: dim, sha256: sha256, motivo: motivo)
+        switch k {
+        case .file(let n): self.n = n
+        case .vista(let v): self.vista = v
+        case .prodotto(let p): self.produci = p
+        }
+    }
 }
 
 /// Un'operazione del registro: un file del piano, una vista clonata, un file prodotto.
@@ -115,6 +147,26 @@ public struct StatoOperazione: Sendable, Equatable {
     public var errore: String?
     /// Il file era già arrivato intero prima di un'interruzione (riconosciuto alla ripresa).
     public var ripreso = false
+
+    // Dall'ultima riga «intento» (servono ad annullare):
+    /// Dove si scriveva, nel risultato.
+    public var a: String?
+    /// Da dove (nel backup per i file; nel risultato per le viste clonate).
+    public var da: String?
+    public var dim: UInt64?
+    public var crc: String?
+    /// Tutti i temporanei usati, uno per nome (di solito è sempre lo stesso).
+    public var parti: [String] = []
+    /// Numero di riga (da 0) dell'ultimo «intento»: per percorrere il registro al contrario.
+    public var ultimoIntento = 0
+
+    // Annullamento:
+    /// C'è un «togli» senza «tolto» (interruzione): alla ripresa si guarda il disco.
+    public var togliInSospeso = false
+    /// Il file scritto è stato tolto da un annullamento.
+    public var tolto = false
+    /// L'ultimo annullamento non l'ha tolto: il motivo.
+    public var tenuto: String?
 }
 
 /// Lettura del registro (solo lettura: si legge il file, non si scrive nulla).
@@ -123,6 +175,15 @@ public struct LetturaRegistro: Sendable {
     /// Righe che non si leggono (di solito l'ultima, tagliata da un'interruzione).
     public var illeggibili = 0
     public var stati: [ChiaveOperazione: StatoOperazione] = [:]
+    /// Quanti annullamenti sono cominciati (righe «annulla»).
+    public var annullamenti = 0
+    /// Percorso nel risultato → l'operazione che l'ha scritto (righe «intento»).
+    public var scritti: [String: ChiaveOperazione] = [:]
+    /// Le cartelle che stanno sopra un percorso scritto (la radice esclusa): le ha create il programma, perché la
+    /// copia nuova parte da una cartella vuota.
+    public var cartelle: Set<String> = []
+    /// I temporanei nominati dalle righe «intento» («cartella/.riordino-parte-…»).
+    public var temporanei: Set<String> = []
 
     public init() {}
 
@@ -145,7 +206,10 @@ public struct LetturaRegistro: Sendable {
     }
 
     mutating func aggiungi(_ r: RigaRegistro) {
+        let posizione = righe.count
         righe.append(r)
+        if r.fase == .annulla { annullamenti += 1 }
+        // le righe dei temporanei e delle cartelle tolti (annullamento) non hanno `n`, `vista` o `produci`
         guard let k = r.chiave else { return }
         var s = stati[k] ?? StatoOperazione()
         switch r.fase {
@@ -156,6 +220,34 @@ public struct LetturaRegistro: Sendable {
             s.verificato = nil
             s.errore = nil
             s.ripreso = false
+            s.a = r.a
+            s.da = r.da
+            s.dim = r.dim
+            s.crc = r.crc
+            s.ultimoIntento = posizione
+            s.togliInSospeso = false
+            s.tolto = false
+            s.tenuto = nil
+            if let a = r.a {
+                scritti[a] = k
+                let cartella = Percorsi.cartella(a)
+                var c = cartella
+                while !c.isEmpty, cartelle.insert(c).inserted { c = Percorsi.cartella(c) }
+                if let p = r.parte {
+                    if !s.parti.contains(p) { s.parti.append(p) }
+                    temporanei.insert(cartella.isEmpty ? p : cartella + "/" + p)
+                }
+            }
+        case .togli:
+            s.togliInSospeso = true
+            s.tenuto = nil
+        case .tolto:
+            s.togliInSospeso = false
+            s.tolto = true
+            s.tenuto = nil
+        case .tenuto:
+            s.togliInSospeso = false
+            s.tenuto = r.motivo ?? "non tolto"
         case .fatto:
             s.fatto = r.sha256
             if r.motivo != nil { s.ripreso = true }
@@ -165,7 +257,7 @@ public struct LetturaRegistro: Sendable {
         case .errore:
             s.errore = r.motivo ?? "errore"
             s.verificato = nil
-        case .avvio, .ripresa, .fine:
+        case .avvio, .ripresa, .fine, .annulla, .fineAnnullamento:
             break
         }
         stati[k] = s

@@ -1,12 +1,17 @@
-# Riordino Backup — passi 1, 2 e 3: l'analisi, l'anteprima e la copia nuova
+# Riordino Backup — passi 1, 2, 3 e 5: l'analisi, l'anteprima, la copia nuova e l'annullamento
 
 Riordino Backup aiuterà a mettere in ordine un backup di **Google Takeout** o una copia di **iCloud Foto**.
 La spec è `analisi-sito/riordino-backup/SPEC-riordino-backup.md` (cartella del progetto). Qui ci sono il **passo 1**
 (il programma guarda la cartella e dice cosa c'è dentro), il **passo 2** (prepara il piano del riordino e lo mostra
 in anteprima) e il **passo 3** (esegue il piano in modalità «copia nuova»: scrive il risultato in una cartella
-nuova, con registro, ripresa e verifica). Analisi e anteprima sono **solo lettura**. Anche la copia nuova, per il
-backup, è solo lettura: nessun file del backup viene mai scritto, spostato, rinominato o cancellato; si scrive
-**solo dentro la destinazione**.
+nuova, con registro, ripresa e verifica) e il **passo 5** (annulla una copia nuova: toglie dalla destinazione solo
+quello che ci ha scritto il programma, controllando ogni file). Analisi e anteprima sono **solo lettura**. Anche la
+copia nuova e l'annullamento, per il backup, sono solo lettura: nessun file del backup viene mai scritto, spostato,
+rinominato o cancellato; si scrive e si toglie **solo dentro la destinazione**.
+
+I numeri dei passi in questo file: 1 analisi, 2 piano e anteprima, 3 copia nuova, 5 annullamento. Nell'ordine di
+lavoro della spec (§ 18) la copia nuova è il punto (4) e l'annullamento il (5); fra parentesi, più sotto, i numeri
+della spec.
 
 ## Passo 1: cosa fa l'analisi
 
@@ -134,13 +139,16 @@ altrimenti 5). Una sola copia alla volta per destinazione (`.riordino/blocco`, c
 
 ### Il recinto: si scrive solo nella destinazione
 
-`Recinto.swift` è **l'unico punto del motore che scrive** (una prova, `testSoloIlRecintoScrive`, cerca nel resto del
-motore le funzioni che scrivono, rinominano o cancellano e fallisce se ne trova). Ogni percorso è fatto di nomi
+`Recinto.swift` è **l'unico punto del motore che scrive**, e `RimozioneControllata.swift` (un'estensione del Recinto)
+**l'unico che toglie** (una prova, `testSoloIlRecintoScrive`, cerca nel resto del motore le funzioni che scrivono,
+rinominano, cancellano o lanciano programmi e fallisce se ne trova; controlla anche che in tutto il motore ci sia
+**una sola** chiamata `unlinkat`, dentro `togliNome`). Ogni percorso è fatto di nomi
 semplici (mai `..`, `.`, `/`, nomi vuoti o il carattere nullo) e ogni cartella si apre partendo dalla destinazione,
 un nome alla volta, **senza seguire i collegamenti simbolici** (`openat` con `O_NOFOLLOW`): un collegamento messo
-dentro la destinazione che porta fuori viene rifiutato. Si tolgono soltanto i temporanei del programma
-(`.riordino-parte-…`), mai altri file; si riscrivono soltanto i dati di lavoro del rapporto dentro `.riordino/`.
-In questo passo **non esiste nessuna funzione che toglie file del backup**.
+dentro la destinazione che porta fuori viene rifiutato. Durante la copia si tolgono soltanto i temporanei del
+programma (`.riordino-parte-…`), mai altri file; si riscrivono soltanto i dati di lavoro del rapporto dentro
+`.riordino/`. **Non esiste nessuna funzione che toglie file del backup**: le rimozioni dell'annullamento (passo 5)
+passano tutte dalla rimozione controllata, solo dentro la destinazione.
 
 ### La scrittura sicura di ogni file (§ 9.5)
 
@@ -178,7 +186,8 @@ poi gli altri, poi foto e video, per ultima la posta.
 ```
 
 `n` è il numero del file nel piano; le viste clonate usano `vista`, i file prodotti (`Viste.html`) `produci`. Altre
-fasi: `ripresa`, `errore` (con `motivo`). Il registro non si cancella mai da solo e servirà anche ad annullare (passo 5).
+fasi: `ripresa`, `errore` (con `motivo`), e quelle dell'annullamento (passo 5, sotto). Il registro non si cancella mai
+da solo: è quello che dice all'annullamento cosa ha scritto il programma.
 
 **Ripresa**: rilanciando lo stesso comando sulla stessa destinazione (senza opzioni si usano quelle registrate) si
 riparte dal registro. I file «verificati» non si riscrivono; un «intento» senza «fatto» si guarda sul disco: il
@@ -191,10 +200,10 @@ o le opzioni sono cambiati, la ripresa viene rifiutata invece di mescolare due p
 Cosa c'è in `.riordino/`: `blocco`, `piano.json` (il piano eseguito), `esecuzione.json` (identità, impronta del piano,
 opzioni), `registro.jsonl`, `rapporto.json` e `rapporto.txt` (rifatti a ogni giro).
 
-**`indice.sqlite`: rimandato al passo 5 (annullamento).** La fonte di verità è il registro JSONL, che si scrive con
-le sole funzioni di sistema e si rilegge in un attimo anche con decine di migliaia di righe; un indice SQLite si può
-ricostruire dal registro in ogni momento. Usarlo già qui avrebbe voluto dire legare il pacchetto alla libreria SQLite
-del sistema anche su Linux (la CI gira nel contenitore `swift:6.0`) senza che la copia ne avesse bisogno.
+**`indice.sqlite`: non serve, nemmeno per l'annullamento** (vedi «Passo 5»). La fonte di verità è il registro JSONL,
+che si scrive con le sole funzioni di sistema; un indice SQLite si potrebbe ricostruire dal registro in ogni momento,
+ma legherebbe il pacchetto alla libreria SQLite del sistema anche su Linux senza che copia e annullamento ne abbiano
+bisogno.
 
 ### Le viste (D4) e `Viste.html`
 
@@ -222,18 +231,117 @@ temporanei rimasti e i file estranei nel risultato. Il rapporto va in `.riordino
 `--prova <N>` (solo per le prove, non è nell'aiuto) scrive N file e si ferma a metà del successivo, come se mancasse la
 corrente: esce con 6 lasciando il registro e il temporaneo come li lascerebbe un'interruzione vera.
 
+## Passo 5: l'annullamento della copia nuova
+
+`riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json]` toglie dalla destinazione quello
+che ci ha scritto la copia nuova (spec § 4.2, § 9.5 regola 3), e solo quello: la cartella torna com'era prima della
+copia. Nella copia nuova il backup non è mai stato toccato, quindi annullare vuol dire **solo togliere dalla
+destinazione**. Il codice è in `Sources/MotoreRiordino/Annullatore/` e, per le rimozioni, in
+`Sources/MotoreRiordino/Esecutore/RimozioneControllata.swift`.
+
+**Conferma.** Senza `--si` è un'**anteprima**: dice cosa toglierebbe (file e byte), cosa resterebbe e perché, ed esce
+**senza toccare nulla** (non scrive nemmeno nel registro e non crea il blocco). I controlli dell'anteprima sono quelli
+veloci: cosa c'è al posto di ogni file e la sua dimensione, l'originale presente nell'elenco del backup con la stessa
+dimensione. Le impronte SHA-256 si rileggono solo con `--si`: un file cambiato senza cambiare dimensione l'anteprima
+lo conta fra quelli da togliere, e con `--si` resta (e finisce fra quelli da controllare).
+
+**Cosa si toglie.** Si legge `.riordino/registro.jsonl` e lo si percorre **al contrario** (dall'ultima operazione):
+
+- i file che il registro dice scritti dal programma (righe «intento» con il loro percorso `a`): i file del piano, i
+  cloni delle viste (Mac), `Viste.html`; anche quelli di una copia interrotta, compreso un file che aveva già il suo
+  nome ma non ancora la riga «fatto»;
+- i temporanei `.riordino-parte-…` rimasti, ma solo quelli che il registro nomina;
+- per ultime le cartelle che stanno sopra i percorsi scritti, dalla più profonda, **solo se sono vuote** (`unlinkat`
+  con `AT_REMOVEDIR`: il sistema rifiuta da solo una cartella con dentro qualcosa). La destinazione stessa resta.
+
+**Cosa non si tocca mai**: il backup (si legge soltanto, per controllare gli originali); un file che il registro non
+nomina (per esempio messo dall'utente dopo la copia: resta, ed è elencato fra i «file che non ha scritto il
+programma»); un file cambiato o sostituito dopo la copia; `.riordino/`; tutto quello che sta oltre un collegamento
+simbolico.
+
+**I controlli prima di togliere un file** (`togliScritto`, tutti dentro il Recinto; se uno non va il file resta, va
+fra quelli **da controllare** con il motivo, e nel registro si scrive una riga «tenuto»):
+
+1. il percorso è fatto di nomi semplici, non è in `.riordino/`, e si apre dalla radice della destinazione un nome
+   alla volta **senza seguire collegamenti** (una cartella sostituita da un collegamento che porta fuori: rifiutata);
+2. il registro lo nomina come scritto da questa operazione;
+3. è un file normale (non un collegamento, non una cartella), e non cambia mentre lo si rilegge;
+4. dimensione e SHA-256 sono quelle del registro («fatto»/«verificato»; per un file senza «fatto» la dimensione e il
+   CRC della riga «intento»; per un clone senza impronta quella del suo file vero; per `Viste.html` senza impronta
+   quella rifatta dal piano salvato);
+5. **l'originale è ancora nel backup ed è uguale**: si rilegge adesso (dallo zip o dal file sciolto) e se ne calcola
+   la SHA-256. Se l'originale non c'è più, o è diverso, la copia **resta**: potrebbe essere l'unica versione buona;
+6. il nome porta ancora allo stesso file (stesso disco, stesso numero di file, stesse date: nessuno l'ha sostituito
+   nel frattempo);
+7. riga «togli» nel registro, **portata sul disco prima** di togliere; poi il file (`unlinkat`); poi lo scarico della
+   cartella; poi la riga «tolto».
+
+**Niente Cestino: si toglie davvero.** Quello che si toglie è una **copia** il cui originale è nel backup, controllato
+byte per byte un attimo prima (punto 5). Il Cestino di un disco esterno sul Mac non libera spazio finché non si svuota
+(spec § 3.3), su Linux non c'è, e spostare nel Cestino vorrebbe dire scrivere fuori dalla destinazione. Per questo un
+file il cui originale manca o è cambiato non si toglie affatto. Le cartelle che restano (non vuote) e i file rimasti
+sono nel rapporto.
+
+**Il registro dell'annullamento** (le stesse regole: solo aggiunte, una riga JSON per evento):
+
+```
+{"esecuzione":"…","fase":"annulla","t":"…"}
+{"a":"Foto/2019/2019-07/IMG_1234.JPG","dim":2483112,"fase":"togli","n":1042,"sha256":"…","t":"…"}
+{"fase":"tolto","n":1042,"t":"…"}
+{"a":"Foto/2019/2019-07/IMG_1235.JPG","fase":"tenuto","motivo":"… è stato cambiato dopo la copia, non lo tolgo","n":1043,"t":"…"}
+{"a":"Foto/2019/.riordino-parte-f1044","azione":"temporaneo","fase":"togli","t":"…"}
+{"a":"Foto/2019/2019-07","azione":"cartella","fase":"tolto","t":"…"}
+{"fase":"fine-annullamento","motivo":"completo","t":"…"}
+```
+
+**Ripresa e blocco.** Se l'annullamento si interrompe, si **rilancia lo stesso comando**: i file già tolti si saltano;
+un «togli» senza «tolto» si guarda sul disco (se il file non c'è più era stato tolto, e si scrive «tolto»; altrimenti
+si ricontrolla da capo). Rilanciato a lavoro finito non fa nulla. Un annullamento non parte mentre una copia (o un altro
+annullamento) lavora sulla stessa cartella (`.riordino/blocco`, lo stesso `flock` della copia; l'anteprima guarda
+soltanto se è preso). «Ferma e annulla» durante il lavoro (§ 9.5 regola 4, nell'interfaccia che verrà) vuol dire:
+prima si ferma la copia, che lascia il blocco, poi si annulla. Una copia annullata **non si riprende più**: `riordino copia` sulla stessa cartella viene
+rifiutata (codice 1); per rifarla si sceglie un'altra cartella.
+
+**`.riordino/` resta** (scelta): registro, piano, rapporto della copia e, in più, `annullamento.json` e
+`annullamento.txt` (rifatti a ogni giro). Annullare non cancella la storia del lavoro (§ 9.5 regola 5): dopo
+l'annullamento nella destinazione restano solo `.riordino/` e i file che il programma non ha scritto. Chi vuole la
+cartella completamente vuota può togliere `.riordino/` a mano.
+
+**Il backup spostato.** Il backup si cerca dove era durante la copia (`esecuzione.json`); se non c'è più si toglie solo
+quello che non ha un originale (`Viste.html` e i temporanei) e tutto il resto resta, con l'avviso. `--backup <cartella>` dice dov'è
+adesso (si legge soltanto).
+
+**Quanto ci vuole.** Ogni file si rilegge due volte (la copia e il suo originale), quindi l'annullamento legge circa il
+doppio dei byte della copia: è il prezzo del controllo, e per questo si fa per file, con la ripresa.
+
+**`indice.sqlite`: non serve.** Il registro si legge una volta sola, dall'inizio alla fine, e lo stato di ogni
+operazione va in dizionari in memoria: una riga costa sempre lo stesso, a qualunque punto del lavoro. Misura (prova
+temporanea, non nel repository; Linux, contenitore `swift:6.0`, compilazione `release`): un registro di **100 000
+file** con copia e annullamento completi (500 000 righe, 75 MB) si legge in **circa 5 secondi** e occupa **circa
+340 MB** di memoria in più. È poco rispetto alla rilettura di centinaia di GB che l'annullamento fa comunque. Se la
+memoria diventasse un problema, si può tenere in memoria solo lo stato di ogni operazione e non le righe, senza
+SQLite. Il tempo e la memoria sul Mac sono [DA VERIFICARE].
+
+Il rapporto (`annullamento.json`, `annullamento.txt`, o `--json` sullo schermo): `stato` (`anteprima`, `completo`,
+`da-controllare`, `rifiutato`), il codice, i conti in file e byte per esito (`tolto`, `gia-tolto`, `assente`,
+`da-togliere`, `da-controllare`), i temporanei e le cartelle tolte, ogni voce con il suo esito e motivo, le cartelle
+rimaste, i file che il programma non ha scritto, gli avvisi.
+
+`--prova <N>` (solo per le prove, non è nell'aiuto) si ferma dopo N file tolti, a metà del successivo: il file è tolto
+ma la riga «tolto» non è ancora scritta, come se mancasse la corrente; esce con 6.
+
 ## Codici di uscita
 
-| Codice | `analizza` | `anteprima` | `copia` |
-|---|---|---|---|
-| 0 | backup riconosciuto (Google o iCloud) | piano pronto | copia finita e verificata (anche rilanciata su una copia già finita: non riscrive nulla) |
-| 1 | errore: cartella che non esiste, uso sbagliato | errore, oppure destinazione che non si può usare (è un file, è dentro il backup o lo contiene, è in sola lettura) o conti che non tornano; il piano viene stampato lo stesso | come `anteprima`, più: manca `--destinazione`, destinazione non vuota o con la copia di un altro piano, un'altra copia ci sta lavorando, conti del risultato che non tornano |
-| 2 | cartella mista Google + Apple (rifiutata) | come `analizza` | come `analizza` (non si scrive niente) |
-| 3 | tipo sconosciuto o cartella vuota | come `analizza` | come `analizza` |
-| 4 | — | copia di iCloud Foto: riconosciuta, ma il riordino arriva al passo 8 | come `anteprima` (non si scrive niente) |
-| 5 | — | lo spazio libero sulla destinazione non basta (se vale anche 1, vince 1) | spazio che non basta prima di cominciare (non si scrive niente), oppure disco pieno durante il lavoro (si riprende rilanciando) |
-| 6 | — | — | fermata di prova (`--prova`) |
-| 7 | — | — | finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto) |
+| Codice | `analizza` | `anteprima` | `copia` | `annulla` |
+|---|---|---|---|---|
+| 0 | backup riconosciuto (Google o iCloud) | piano pronto | copia finita e verificata (anche rilanciata su una copia già finita: non riscrive nulla) | con `--si`: tolto tutto quello che ha scritto il programma (anche rilanciato: niente da fare); senza: tutto si potrebbe togliere |
+| 1 | errore: cartella che non esiste, uso sbagliato | errore, oppure destinazione che non si può usare (è un file, è dentro il backup o lo contiene, è in sola lettura) o conti che non tornano; il piano viene stampato lo stesso | come `anteprima`, più: manca `--destinazione`, destinazione non vuota o con la copia di un altro piano o con una copia annullata, un'altra copia ci sta lavorando, conti del risultato che non tornano | uso sbagliato, la cartella non esiste o non contiene una copia del programma, il registro non si legge, una copia ci sta lavorando, errore durante il lavoro (si riprende rilanciando); nulla toccato prima di cominciare |
+| 2 | cartella mista Google + Apple (rifiutata) | come `analizza` | come `analizza` (non si scrive niente) | — |
+| 3 | tipo sconosciuto o cartella vuota | come `analizza` | come `analizza` | — |
+| 4 | — | copia di iCloud Foto: riconosciuta, ma il riordino arriva al passo 8 | come `anteprima` (non si scrive niente) | — |
+| 5 | — | lo spazio libero sulla destinazione non basta (se vale anche 1, vince 1) | spazio che non basta prima di cominciare (non si scrive niente), oppure disco pieno durante il lavoro (si riprende rilanciando) | — |
+| 6 | — | — | fermata di prova (`--prova`) | fermata di prova (`--prova`) |
+| 7 | — | — | finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto) | finito, ma alcuni file scritti dal programma restano (cambiati dopo la copia, originale sparito o cambiato nel backup, collegamento al loro posto): elenco con il motivo; senza `--si`: resterebbero |
 
 ## Come si prova
 
@@ -253,14 +361,23 @@ cat /tmp/risultato/.riordino/rapporto.txt                                       
 # interruzione e ripresa:
 swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/ripresa --prova 10  # si ferma: codice 6
 swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/ripresa             # riprende: codice 0
+# annullamento:
+swift run riordino annulla --destinazione /tmp/risultato         # anteprima: cosa toglierei, non tocca nulla
+swift run riordino annulla --destinazione /tmp/risultato --si    # toglie: resta solo /tmp/risultato/.riordino
+cat /tmp/risultato/.riordino/annullamento.txt
 ```
 
 Su Linux senza Swift installato: `docker run --rm -v "$PWD":/w -w /w swift:6.0 swift test`.
 Le stesse prove girano su GitHub Actions (`.github/workflows/riordino-backup.yml`) a ogni modifica di questa cartella;
 lì la copia si esegue anche dal comando sull'archivio finto: copia intera, copia interrotta e ripresa (i due risultati
 devono essere uguali: percorsi, dimensioni, date, SHA-256), il registro ben fatto, rilancio su una copia finita, i
-rifiuti con i loro codici e il backup identico prima e dopo. Il lavoro `prove-mac` (macOS, a mano da «Run workflow»
-con `mac` spuntato) compila ed esegue le prove anche sul Mac, dove ci sono `RENAME_EXCL`, `F_FULLFSYNC` e i cloni.
+rifiuti con i loro codici e il backup identico prima e dopo. Poi l'annullamento dal comando: anteprima che non cambia
+un byte (nemmeno in `.riordino/`), `--si` che lascia solo `.riordino/`, il registro con «togli» prima di ogni
+«tolto», il rilancio che non fa nulla, la copia annullata che non si riprende, un file dell'utente e un file cambiato
+che restano (codice 7), un annullamento interrotto (`--prova`, codice 6) e ripreso, l'annullamento di una copia
+interrotta, i rifiuti e il backup identico. Il lavoro `prove-mac` (macOS, a mano da «Run workflow» con `mac`
+spuntato) compila ed esegue le prove anche sul Mac, dove ci sono `RENAME_EXCL`, `F_FULLFSYNC` e i cloni, e dal
+comando una copia con i cloni seguita da anteprima e annullamento (cloni tolti, backup identico).
 
 Le prove della copia (`EsecutoreTests.swift`, `RecintoTests.swift`): tutti i file copiati e verificati con la SHA-256
 dell'originale e le date di modifica; il backup identico byte per byte; i conti che tornano; il registro ben fatto;
@@ -269,7 +386,18 @@ senza interruzioni); una riga tagliata in fondo al registro; il rilancio su una 
 un file messo nel risultato da altri che non si sovrascrive; `Viste.html` con collegamenti validi; le viste senza
 cloni; due copie uguali (nomi deterministici); i tre modi di rinomina; destinazione non vuota, dentro o intorno al
 backup, spazio che non basta, piano diverso, due copie insieme; il recinto (percorsi non validi, collegamenti
-simbolici che portano fuori, mai sopra un file, si tolgono solo i temporanei, solo il recinto scrive).
+simbolici che portano fuori, mai sopra un file, si tolgono solo i temporanei, solo il recinto scrive e solo la
+rimozione controllata toglie).
+
+Le prove dell'annullamento (`AnnullatoreTests.swift`): copia e annullamento riportano la cartella com'era (solo
+`.riordino/`, conti in file e byte, registro con «togli» prima di «tolto»), l'anteprima non cambia nulla, il rilancio
+non fa nulla; la cartella già estratta e il backup identico; i file dell'utente (anche uno che si finge un temporaneo)
+restano; un file cambiato dopo la copia (stessa dimensione, dimensione diversa, sostituito) resta; un originale
+sparito o cambiato nel backup tiene la sua copia; il backup spostato (`--backup`); l'annullamento di una copia
+interrotta a metà file e dopo la rinomina; un annullamento interrotto e ripreso (anche al primo file); una copia al
+lavoro che blocca l'annullamento; una copia annullata che non si riprende; una cartella senza copia; una cartella e un
+file sostituiti da collegamenti che portano fuori (fuori non cambia nulla); la rimozione controllata chiamata
+direttamente che rifiuta ciò che non deve togliere; sul Mac, i cloni delle viste tolti.
 
 Le prove controllano i **numeri esatti** della scheda sull'archivio finto e che la cartella analizzata resti
 identica byte per byte (percorsi, dimensioni, date, CRC). Per il piano (`PianificatoreTests.swift`,
@@ -294,9 +422,11 @@ Sources/MotoreRiordino/
   Impronte/                    SHA-256 scritta da zero (su Linux non c'è CryptoKit)
   Pianificatore/               il piano (Piano.swift), le regole (Regole.swift), la destinazione
                                (Destinazione.swift), il Pianificatore e l'anteprima in parole
-  Esecutore/                   la copia nuova: Recinto (l'unico che scrive), Registro, Esecutore,
-                               Verificatore, IndiceViste (Viste.html), RapportoCopia (rapporto in JSON e parole)
-Sources/riordino/              il comando `riordino` (analizza, anteprima, copia)
+  Esecutore/                   la copia nuova: Recinto (l'unico che scrive), RimozioneControllata (l'unica che
+                               toglie), Registro, Esecutore, Verificatore, IndiceViste (Viste.html),
+                               RapportoCopia (rapporto in JSON e parole)
+  Annullatore/                 l'annullamento: Annullatore e RapportoAnnullamento (rapporto in JSON e parole)
+Sources/riordino/              il comando `riordino` (analizza, anteprima, copia, annulla)
 Tests/MotoreRiordinoTests/     prove (XCTest)
 prove/crea-archivio-finto.py   l'archivio finto (solo libreria standard di Python)
 ```
@@ -307,10 +437,11 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
 ## Cosa manca (passi successivi della spec, § 18)
 
 1. Della copia nuova mancano ancora: `RAPPORTO.html` nella radice del risultato e l'accettazione dell'utente (§ 12),
-   i pulsanti «Riprova questi» e «Pausa» dell'interfaccia (§ 10), l'indice `indice.sqlite` (rimandato al passo 5,
-   vedi sopra). I file sciolti si copiano sempre, anche quando il backup è già estratto sullo stesso volume APFS e
+   i pulsanti «Riprova questi» e «Pausa» dell'interfaccia (§ 10). I file sciolti si copiano sempre, anche quando il backup è già estratto sullo stesso volume APFS e
    si potrebbero clonare (`spazio.necessarioConCloni` del piano lo prevede): da fare con le prove su un Mac vero.
-2. Annullamento (5). Modalità 2, spostamento sul posto con consenso (6).
+2. Modalità 2, spostamento sul posto con consenso (6), con il suo annullamento (rimettere i file al loro posto nel
+   backup: è un'altra cosa rispetto al passo 5, che annulla solo la copia nuova). Il pulsante «Annulla» e la sua
+   conferma nell'interfaccia.
 3. Posta (7): `indice.csv`, allegati, messaggi illeggibili.
 4. iCloud (8): il piano per le copie di iCloud Foto (date dai CSV, album, ricordi).
 5. Distribuzione sul Mac e pagina sul sito (9). Ora **non** c'è nessuna pagina e nessun nodo della mappa.
@@ -357,3 +488,17 @@ Per il passo 3:
 - Il disco pieno a metà lavoro è gestito (fermata, codice 5, ripresa) ma non è provato fino in fondo: le prove
   controllano solo lo spazio che non basta **prima** di cominciare (codice 5, nessun file scritto, destinazione
   nemmeno creata).
+
+Per il passo 5:
+
+- [PROPOSTA] da confermare con Davide: l'annullamento toglie **davvero** (niente Cestino), solo dopo aver riletto
+  copia e originale; `.riordino/` resta con la storia; una copia annullata non si riprende.
+- [PROPOSTA] Il Finder sul Mac crea `.DS_Store` (e, sui dischi non Apple, file `._…`) nelle cartelle che apre: il
+  programma non li ha scritti e quindi **non li toglie**, e le cartelle che li contengono restano (elencate nel
+  rapporto). Toglierli da soli sarebbe comodo ma vorrebbe dire togliere file che il registro non nomina.
+- Il comportamento di `unlinkat`, della rimozione delle cartelle vuote e di `flock` su exFAT, FAT e dischi di rete.
+- I cloni tolti dall'annullamento sono provati solo sul disco del Mac di GitHub (APFS), non su un disco esterno.
+- Tempo e memoria dell'annullamento su un backup vero da decine di migliaia di foto (la rilettura di copia e originale
+  domina; la lettura del registro è misurata solo su Linux, vedi sopra).
+- Che succede se una parte di Takeout nel backup si rovina dopo la copia (zip che non si legge più): le copie che
+  venivano da lì restano «da controllare» (provato solo con originali tolti o cambiati, non con zip rovinati).

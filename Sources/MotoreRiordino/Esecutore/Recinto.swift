@@ -8,10 +8,12 @@
 //  - ogni cartella si apre partendo dalla radice della destinazione, un nome alla volta, senza mai seguire un
 //    collegamento simbolico (O_NOFOLLOW): un collegamento che porterebbe fuori viene rifiutato;
 //  - un file non si sovrascrive mai: si scrive un temporaneo nuovo (O_EXCL) e lo si rinomina in modo esclusivo;
-//  - si tolgono soltanto i temporanei del programma («.riordino-parte-…»), mai altri file;
-//  - si riscrivono soltanto i dati di lavoro dentro «.riordino/» che il programma rifà a ogni giro (il rapporto).
+//  - si riscrivono soltanto i dati di lavoro dentro «.riordino/» che il programma rifà a ogni giro (il rapporto);
+//  - togliere qualcosa passa SEMPRE da RimozioneControllata.swift (un'estensione del Recinto): lì c'è l'unica
+//    chiamata che toglie un nome dal disco, con i suoi controlli (temporanei del programma; file scritti dal
+//    programma e nominati nel registro, con la loro impronta; cartelle vuote create dal programma).
 // Una prova (RecintoTests.testSoloIlRecintoScrive) controlla che nessun altro file del motore usi funzioni che
-// scrivono, rinominano o cancellano.
+// scrivono, rinominano o cancellano, e che le rimozioni stiano solo in RimozioneControllata.swift.
 //
 // Rinomina esclusiva (il nome finale non deve esistere, e se esiste non si tocca):
 //  - sul Mac renameatx_np con RENAME_EXCL (atomica, fallisce con EEXIST);
@@ -73,6 +75,23 @@ public struct ImprontaFile: Sendable, Equatable {
     public let sha256: String
     /// CRC-32 in 8 cifre esadecimali (come nel piano).
     public let crc: String
+}
+
+/// Calcola dimensione, SHA-256 e CRC-32 mentre si leggono i byte a pezzi.
+struct CalcoloImpronta {
+    private var sha = SHA256()
+    private var crc = CalcoloCRC()
+    private var dim: UInt64 = 0
+
+    mutating func aggiungi(_ pezzo: [UInt8]) {
+        sha.aggiungi(pezzo)
+        crc.aggiungi(pezzo)
+        dim += UInt64(pezzo.count)
+    }
+
+    mutating func fine() -> ImprontaFile {
+        ImprontaFile(dim: dim, sha256: SHA256.esadecimale(impronta: sha.fine()), crc: String(format: "%08x", crc.valore))
+    }
 }
 
 /// Cosa c'è a un certo nome (senza seguire i collegamenti).
@@ -341,7 +360,7 @@ public final class Recinto {
             throw e
         } catch {
             if aperto { close(fd) }
-            if !rinominato { _ = unlinkat(cartella.fd, parte, 0) }   // il temporaneo è nostro
+            if !rinominato { _ = Recinto.togliNome(cartella.fd, parte, cartellaVuota: false) }   // il temporaneo è nostro
             throw error
         }
     }
@@ -376,7 +395,8 @@ public final class Recinto {
             case .collegamento:
                 if linkat(cartella, da, cartella, a, 0) == 0 {
                     modoUsato = modo
-                    if unlinkat(cartella, da, 0) != 0 { throw ErroreRecinto.sistema("tolgo il nome temporaneo «\(da)»", errno) }
+                    let e = Recinto.togliNome(cartella, da, cartellaVuota: false)   // il nome temporaneo, nostro
+                    if e != 0 { throw ErroreRecinto.sistema("tolgo il nome temporaneo «\(da)»", e) }
                     return
                 }
                 let e = errno
@@ -413,60 +433,43 @@ public final class Recinto {
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else {
             throw ErroreRecinto.fuoriDallaDestinazione(componenti.joined(separator: "/"))
         }
+        try Recinto.scorri(fd: fd, componenti.joined(separator: "/"), ricevi)
+    }
+
+    /// Legge un file già aperto dall'inizio alla fine, a pezzi (sul Mac senza la cache del sistema).
+    static func scorri(fd: Int32, _ descrizione: String, _ ricevi: ([UInt8]) throws -> Void) throws {
         #if os(macOS)
         _ = fcntl(fd, F_NOCACHE, 1)
         #endif
         var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+        var posizione: off_t = 0
         while true {
-            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, posizione) }
             if n < 0 {
                 if errno == EINTR { continue }
-                throw ErroreRecinto.sistema("leggo «\(componenti.joined(separator: "/"))»", errno)
+                throw ErroreRecinto.sistema("leggo «\(descrizione)»", errno)
             }
             if n == 0 { return }
+            posizione += off_t(n)
             try ricevi(Array(buffer[0..<n]))
         }
     }
 
     /// Rilegge un file e ne calcola dimensione, SHA-256 e CRC-32.
     public func impronta(_ componenti: [String]) throws -> ImprontaFile {
-        var sha = SHA256()
-        var crc = CalcoloCRC()
-        var dim: UInt64 = 0
-        try leggi(componenti) { pezzo in
-            sha.aggiungi(pezzo)
-            crc.aggiungi(pezzo)
-            dim += UInt64(pezzo.count)
-        }
-        return ImprontaFile(dim: dim, sha256: SHA256.esadecimale(impronta: sha.fine()), crc: String(format: "%08x", crc.valore))
+        var calcolo = CalcoloImpronta()
+        try leggi(componenti) { calcolo.aggiungi($0) }
+        return calcolo.fine()
+    }
+
+    /// Dimensione, SHA-256 e CRC-32 di un file già aperto.
+    static func impronta(fd: Int32, _ descrizione: String) throws -> ImprontaFile {
+        var calcolo = CalcoloImpronta()
+        try scorri(fd: fd, descrizione) { calcolo.aggiungi($0) }
+        return calcolo.fine()
     }
 
     // MARK: - temporanei e dati di lavoro
-
-    /// Toglie un temporaneo del programma: solo nomi «.riordino-parte-…», solo file normali (mai cartelle o
-    /// collegamenti). Se non c'è, non fa nulla. È l'unico modo in cui il programma toglie un file.
-    public func togliTemporaneo(cartella componenti: [String], nome: String) throws {
-        guard Recinto.nomeSemplice(nome), nome.hasPrefix(Recinto.prefissoTemporaneo) else {
-            throw ErroreRecinto.nonUnTemporaneo((componenti + [nome]).joined(separator: "/"))
-        }
-        let cartella: CartellaAperta
-        do {
-            cartella = try apriCartella(componenti, crea: false)
-        } catch ErroreRecinto.sistema(_, let e) where e == ENOENT {
-            return
-        }
-        switch try Recinto.tipo(in: cartella.fd, nome) {
-        case .nessuna: return
-        case .file: break
-        case .cartella, .altro: throw ErroreRecinto.nonUnTemporaneo((componenti + [nome]).joined(separator: "/"))
-        }
-        if unlinkat(cartella.fd, nome, 0) != 0 {
-            let e = errno
-            if e == ENOENT { return }
-            throw ErroreRecinto.sistema("tolgo il temporaneo «\(nome)»", e)
-        }
-        try Recinto.scaricaCartella(cartella.fd)
-    }
 
     /// Scrive un file dei dati di lavoro in «.riordino/». Senza `sostituisci` nasce una volta sola (come i file del
     /// risultato); con `sostituisci` (il rapporto, rifatto a ogni giro) prende il posto della versione vecchia.
@@ -488,13 +491,13 @@ public final class Recinto {
             try Recinto.scarica(fd)
         } catch {
             close(fd)
-            _ = unlinkat(cartella.fd, parte, 0)
+            _ = Recinto.togliNome(cartella.fd, parte, cartellaVuota: false)   // il temporaneo è nostro
             throw error
         }
         close(fd)
         if renameat(cartella.fd, parte, cartella.fd, nome) != 0 {
             let e = errno
-            _ = unlinkat(cartella.fd, parte, 0)
+            _ = Recinto.togliNome(cartella.fd, parte, cartellaVuota: false)
             throw ErroreRecinto.sistema("salvo «\(Recinto.cartellaLavoro)/\(nome)»", e)
         }
         try Recinto.scaricaCartella(cartella.fd)
@@ -550,6 +553,21 @@ public final class Recinto {
             return BloccoDestinazione(fd: fd, attivo: false)
         }
         return BloccoDestinazione(fd: fd, attivo: true)
+    }
+
+    /// Un'altra esecuzione tiene il blocco della destinazione adesso? Solo lettura: non crea «blocco» se non c'è
+    /// (serve all'anteprima dell'annullamento, che non deve toccare nulla).
+    public func occupato() -> Bool {
+        guard let cartella = try? apriCartella([Recinto.cartellaLavoro], crea: false) else { return false }
+        let fd = openat(cartella.fd, "blocco", O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        if flock(fd, LOCK_SH | LOCK_NB) != 0 {
+            let e = errno
+            return e == EWOULDBLOCK || e == EAGAIN
+        }
+        _ = flock(fd, LOCK_UN)
+        return false
     }
 
     // MARK: - cloni (solo Mac, APFS)

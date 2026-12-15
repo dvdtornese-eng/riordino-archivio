@@ -223,36 +223,71 @@ final class RecintoTests: XCTestCase {
 
     /// Nessun file del motore, tranne il Recinto, usa funzioni che scrivono, rinominano, cancellano o clonano.
     func testSoloIlRecintoScrive() throws {
+        // Il motore scrive solo attraverso il Recinto (Recinto.swift) e toglie solo attraverso la RimozioneControllata
+        // (RimozioneControllata.swift, che è parte del Recinto): spec § 18. Nessun altro file del motore può
+        // contenere una chiamata che scrive, rinomina, crea o toglie qualcosa sul disco, né lanciare programmi.
         let qui = URL(fileURLWithPath: #filePath)
         let motore = qui.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/MotoreRiordino")
-        let vietate = try NSRegularExpression(pattern:
-            "\\b(write|pwrite|writev|unlink|unlinkat|remove|rmdir|rename|renameat|renamex_np|renameatx_np|link|linkat|"
+        let scritture = try NSRegularExpression(pattern:
+            "\\b(write|pwrite|writev|rename|renameat|renameat2|renamex_np|renameatx_np|link|linkat|"
             + "symlink|symlinkat|mkdir|mkdirat|truncate|ftruncate|futimens|utimes|utimensat|chmod|fchmod|chown|fopen|"
-            + "clonefile|clonefileat|copyfile|fcopyfile|creat)\\s*\\("
+            + "clonefile|clonefileat|copyfile|fcopyfile|creat|exchangedata)\\s*\\("
             + "|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND"
-            + "|\\b(createFile|removeItem|moveItem|copyItem|linkItem|createDirectory|createSymbolicLink|setAttributes|"
-            + "trashItem|replaceItem|replaceItemAt)\\b"
+            + "|\\b(createFile|moveItem|copyItem|linkItem|createDirectory|createSymbolicLink|setAttributes|"
+            + "replaceItem|replaceItemAt)\\b"
             + "|forWritingTo|forUpdating|forWritingAtPath|forUpdatingAtPath|\\.write\\(to:")
+        let rimozioni = try NSRegularExpression(pattern:
+            "\\b(unlink|unlinkat|funlinkat|remove|removefile|rmdir)\\s*\\(|AT_REMOVEDIR"
+            + "|\\b(removeItem|trashItem)\\b")
+        let programmi = try NSRegularExpression(pattern:
+            "\\b(Process|NSTask|posix_spawn|posix_spawnp|system|popen|execv|execve|execvp|fork|vfork)\\s*\\(")
+        let togliNome = try NSRegularExpression(pattern: "\\btogliNome\\s*\\(")
+        let unlinkat = try NSRegularExpression(pattern: "\\bunlinkat\\s*\\(")
+        func trova(_ re: NSRegularExpression, _ codice: String) -> Int {
+            re.numberOfMatches(in: codice, range: NSRange(codice.startIndex..., in: codice))
+        }
         var file = 0
         var controllati = 0
+        var chiamateUnlinkat = 0
+        var usiRecinto = (scritture: 0, togliNome: 0)
+        var usiRimozione = (rimozioni: 0, togliNome: 0)
         guard let giro = FileManager.default.enumerator(atPath: motore.path) else { return XCTFail("non trovo \(motore.path)") }
         while let relativo = giro.nextObject() as? String {
             guard relativo.hasSuffix(".swift") else { continue }
             file += 1
-            if relativo.hasSuffix("Esecutore/Recinto.swift") { continue }
+            let eRecinto = relativo.hasSuffix("Esecutore/Recinto.swift")
+            let eRimozione = relativo.hasSuffix("Esecutore/RimozioneControllata.swift")
             let testo = try String(contentsOf: motore.appendingPathComponent(relativo), encoding: .utf8)
             for (i, riga) in testo.components(separatedBy: "\n").enumerated() {
                 let codice = riga.components(separatedBy: "//").first ?? ""
-                let trovate = vietate.matches(in: codice, range: NSRange(codice.startIndex..., in: codice))
-                XCTAssertTrue(trovate.isEmpty, "\(relativo):\(i + 1) scrive fuori dal Recinto: \(riga)")
+                let (s, r, t) = (trova(scritture, codice), trova(rimozioni, codice), trova(togliNome, codice))
+                chiamateUnlinkat += trova(unlinkat, codice)
+                XCTAssertEqual(trova(programmi, codice), 0, "\(relativo):\(i + 1) lancia un programma: \(riga)")
+                if eRecinto {
+                    usiRecinto.scritture += s
+                    usiRecinto.togliNome += t
+                    XCTAssertEqual(r, 0, "\(relativo):\(i + 1) toglie senza passare da togliNome: \(riga)")
+                } else if eRimozione {
+                    usiRimozione.rimozioni += r
+                    usiRimozione.togliNome += t
+                    XCTAssertEqual(s, 0, "\(relativo):\(i + 1) la rimozione controllata non deve scrivere file: \(riga)")
+                } else {
+                    XCTAssertEqual(s, 0, "\(relativo):\(i + 1) scrive fuori dal Recinto: \(riga)")
+                    XCTAssertEqual(r, 0, "\(relativo):\(i + 1) toglie fuori dalla rimozione controllata: \(riga)")
+                    XCTAssertEqual(t, 0, "\(relativo):\(i + 1) usa togliNome fuori dal Recinto: \(riga)")
+                }
                 controllati += 1
             }
         }
         XCTAssertGreaterThan(file, 20)
         XCTAssertGreaterThan(controllati, 1000)
-        // e il Recinto le usa davvero (la prova vede quello che deve vedere)
-        let recinto = try String(contentsOf: motore.appendingPathComponent("Esecutore/Recinto.swift"), encoding: .utf8)
-        XCTAssertFalse(vietate.matches(in: recinto, range: NSRange(recinto.startIndex..., in: recinto)).isEmpty)
+        // una sola chiamata che toglie un nome dal disco in tutto il motore (dentro togliNome)
+        XCTAssertEqual(chiamateUnlinkat, 1)
+        // e il Recinto e la rimozione controllata le usano davvero (la prova vede quello che deve vedere)
+        XCTAssertGreaterThan(usiRecinto.scritture, 0)
+        XCTAssertGreaterThan(usiRecinto.togliNome, 0)
+        XCTAssertGreaterThan(usiRimozione.rimozioni, 0)
+        XCTAssertGreaterThan(usiRimozione.togliNome, 1)
     }
 }

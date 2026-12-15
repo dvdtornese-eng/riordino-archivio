@@ -126,6 +126,12 @@ public enum Esecutore {
         return try? JSONDecoder().decode(InfoEsecuzione.self, from: dati)
     }
 
+    /// Perché una copia annullata non si riprende.
+    static func annullata(_ dest: URL) -> String {
+        "La copia in «\(dest.path)» è stata annullata (riordino annulla): non la riprendo. Per rifarla scegli un'altra "
+            + "cartella; in questa restano solo il registro e i rapporti, in \(Recinto.cartellaLavoro)/."
+    }
+
     /// Esegue la copia nuova del backup in `opzioni.piano.destinazione` (o riprende quella cominciata lì).
     /// Se la copia non può cominciare restituisce un rapporto «rifiutata» senza aver scritto nulla.
     /// Lancia `InterruzioneSimulata` solo se le opzioni lo chiedono (prove).
@@ -174,6 +180,8 @@ public enum Esecutore {
                     + "oppure le opzioni (schema delle foto, fuso orario, nomi compatibili) non sono le stesse. Per riprenderla "
                     + "rilancia senza indicare le opzioni (uso quelle registrate); altrimenti scegli un'altra cartella.")
             }
+            // una copia annullata (`riordino annulla`) non si riprende: si rifà in un'altra cartella
+            if (LetturaRegistro.leggi(destinazione: dest)?.annullamenti ?? 0) > 0 { return rifiuta(1, annullata(dest)) }
             ripresa = ie
         }
 
@@ -197,7 +205,7 @@ public enum Esecutore {
         do {
             blocco = try recinto.blocca()
         } catch ErroreRecinto.occupato {
-            return rifiuta(1, "Un'altra copia sta già lavorando su «\(dest.path)»: aspetta che finisca.")
+            return rifiuta(1, "Un'altra copia (o un annullamento) sta già lavorando su «\(dest.path)»: aspetta che finisca.")
         }
         return try withExtendedLifetime(blocco) {
             // ricontrollo con il blocco preso: nessun altro può aver cominciato nel frattempo
@@ -219,7 +227,10 @@ public enum Esecutore {
             let id: String
             if let ie = ripresa {
                 id = ie.esecuzione
-                registro = try Registro(recinto: recinto, letto: LetturaRegistro.leggi(destinazione: recinto.radice) ?? LetturaRegistro())
+                let riletto = LetturaRegistro.leggi(destinazione: recinto.radice) ?? LetturaRegistro()
+                // ricontrollo con il blocco preso: un annullamento può essere finito nel frattempo
+                if riletto.annullamenti > 0 { return rifiuta(1, annullata(dest)) }
+                registro = try Registro(recinto: recinto, letto: riletto)
                 try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .ripresa, esecuzione: id), scarica: true)
             } else {
                 id = UUID().uuidString.lowercased()

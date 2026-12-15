@@ -22,6 +22,9 @@
 // senza «tolto» (interruzione) si guarda sul disco: se il file non c'è più era stato tolto, altrimenti si ricontrolla
 // e si toglie. Un annullamento non parte mai mentre una copia lavora sulla stessa cartella (blocco `.riordino/blocco`),
 // e una copia annullata non si riprende più (Esecutore).
+//
+// Il RIORDINO SUL POSTO si annulla qui anche lui (AnnullaSulPosto.swift): lì i file non sono copie ma gli originali
+// spostati, e tornano nel backup invece di essere tolti.
 
 import Foundation
 
@@ -31,8 +34,13 @@ public struct OpzioniAnnullamento: Sendable {
     /// Dove sta il backup adesso, se non è più dove era durante la copia (`--backup`). Si legge soltanto.
     public var backup: URL?
     /// Solo per le prove: dopo quanti file tolti fermarsi, come se mancasse la corrente (il file è tolto, la riga
-    /// «tolto» non è ancora scritta).
+    /// «tolto» non è ancora scritta). Sul posto contano anche i file rimessi nel backup e i doppioni rifatti.
     public var interruzione: Int?
+    /// Sul posto: lo spazio da lasciare libero sul disco quando si rifanno i doppioni degli zip tolti (sono copie).
+    public var margine: UInt64 = Pianificatore.margineDiLavoro
+    /// Solo prove: obbliga un modo di rinomina, e si ferma fra collegamento e rimozione del nome vecchio.
+    var modoRinomina: ModoRinomina?
+    var interrompiDopoCollegamento = false
 
     public init() {}
 }
@@ -59,19 +67,31 @@ public enum Annullatore {
             return rifiuta("In «\(dest.path)» non c'è una copia fatta dal programma (manca o non si legge "
                 + ".riordino/\(InfoEsecuzione.nomeFile)): non c'è niente da annullare.")
         }
-        guard info.modalita == Esecutore.modalita else {
+        let sulPosto = info.modalita == SulPosto.modalita
+        guard info.modalita == Esecutore.modalita || sulPosto else {
             return rifiuta("La copia in «\(dest.path)» è stata fatta in un modo che questo programma non sa annullare "
                 + "(«\(info.modalita)»).")
         }
-        let backup = EsameDestinazione.risolvi(opzioni.backup ?? URL(fileURLWithPath: info.sorgente))
+        // sul posto il backup è la cartella che contiene il risultato (si spostano insieme)
+        let backup = sulPosto ? dest.deletingLastPathComponent()
+                              : EsameDestinazione.risolvi(opzioni.backup ?? URL(fileURLWithPath: info.sorgente))
+        if sulPosto, let b = opzioni.backup,
+           Percorsi.nfc(EsameDestinazione.risolvi(b).path).lowercased() != Percorsi.nfc(backup.path).lowercased() {
+            return rifiuta("Nel riordino sul posto il backup è la cartella che contiene il risultato («\(backup.path)»): "
+                + "non serve --backup.")
+        }
 
-        // 2. il recinto: si lavora solo dentro la destinazione, senza creare nulla
+        // 2. il recinto: si lavora solo dentro la destinazione (sul posto anche nel backup che la contiene), senza
+        //    creare nulla
         let recinto: Recinto
         do {
-            recinto = try Recinto(destinazione: dest, sorgente: backup, crea: false)
+            recinto = sulPosto ? try Recinto(sulPosto: backup, destinazione: dest, crea: false)
+                               : try Recinto(destinazione: dest, sorgente: backup, crea: false)
         } catch {
             return rifiuta("Non posso lavorare su «\(dest.path)»: \(error).")
         }
+        recinto.modoForzato = opzioni.modoRinomina
+        recinto.interrompiDopoCollegamento = opzioni.interrompiDopoCollegamento
 
         // 3. nessun'altra esecuzione su questa cartella (con --si si prende il blocco; l'anteprima guarda soltanto)
         let occupata = "Una copia (o un altro annullamento) sta lavorando su «\(dest.path)» adesso: aspetta che finisca, "
@@ -105,6 +125,14 @@ public enum Annullatore {
                 return rifiuta("La cartella «\(dest.path)» è cambiata mentre partivo: rilancia il comando.")
             }
             let lavoro = LavoroAnnullamento(recinto: recinto, lettura: lettura, backup: backup, opzioni: opzioni)
+            if sulPosto {
+                do {
+                    lavoro.sulPosto = try ContestoSulPosto.prepara(recinto: recinto, lettura: lettura)
+                } catch {
+                    return rifiuta("Non riesco a leggere il piano del riordino in «\(dest.path)/\(Recinto.cartellaLavoro)» "
+                        + "(\(error)): senza il piano non so dove rimettere i file, e non tocco nulla.")
+                }
+            }
             if blocco?.attivo == false {
                 // disco che non sa bloccare: si va avanti, con un avviso (come la copia)
                 lavoro.problemi.append(Problema(gravita: .avviso, codice: "blocco-non-attivo", messaggio:
@@ -112,7 +140,9 @@ public enum Annullatore {
             }
             if opzioni.esegui {
                 let registro = try Registro(recinto: recinto, letto: lettura)
-                try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .annulla, esecuzione: ie.esecuzione), scarica: true)
+                // sul posto la riga nomina la cartella dove tornano i file degli zip tolti: resta la stessa nei giri dopo
+                try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .annulla, a: lavoro.sulPosto?.ripristino,
+                                                 esecuzione: ie.esecuzione), scarica: true)
                 lavoro.registro = registro
             }
             try lavoro.esegui()
@@ -140,6 +170,8 @@ final class LavoroAnnullamento {
     /// Il registro (solo con --si): ogni rimozione ci scrive le sue righe.
     var registro: Registro?
     var problemi: [Problema] = []
+    /// Solo per l'annullamento di un riordino sul posto (AnnullaSulPosto.swift).
+    var sulPosto: ContestoSulPosto?
 
     /// L'elenco del backup, per ritrovare gli originali (nil se il backup non si trova o non si legge).
     private var inventario: Inventario?
@@ -150,12 +182,13 @@ final class LavoroAnnullamento {
     /// SHA-256 di Viste.html rifatto dal piano salvato (solo se serve).
     private var shaIndice: String??
 
-    private var voci: [VoceAnnullamento] = []
-    private var conti = ContiAnnullamento()
-    private var toltiInQuestoGiro = 0
-    private var temporaneiRimasti: [String] = []
-    private var cartelleRimaste: [String] = []
-    private var fileEstranei: [String] = []
+    var voci: [VoceAnnullamento] = []
+    var conti = ContiAnnullamento()
+    /// File tolti (sul posto anche rimessi nel backup e doppioni rifatti) in questo giro: per le fermate di prova.
+    var toltiInQuestoGiro = 0
+    var temporaneiRimasti: [String] = []
+    var cartelleRimaste: [String] = []
+    var fileEstranei: [String] = []
 
     init(recinto: Recinto, lettura: LetturaRegistro, backup: URL, opzioni: OpzioniAnnullamento) {
         self.recinto = recinto
@@ -169,8 +202,12 @@ final class LavoroAnnullamento {
         // le operazioni che hanno scritto (o cominciato a scrivere), dalla più recente: il registro al contrario
         let operazioni = lettura.stati.filter { $0.value.tentativi > 0 && $0.value.a != nil }
             .sorted { $0.value.ultimoIntento > $1.value.ultimoIntento }
-        for (k, s) in operazioni {
-            try annulla(k, s)
+        if let sp = sulPosto {
+            try eseguiSulPosto(operazioni, sp)
+        } else {
+            for (k, s) in operazioni {
+                try annulla(k, s)
+            }
         }
         try cartelle()
         guarda()
@@ -291,7 +328,11 @@ final class LavoroAnnullamento {
         return risultato
     }
 
-    private func voce(_ k: ChiaveOperazione, _ s: StatoOperazione, _ esito: EsitoAnnullamento, _ motivo: String? = nil) {
+    /// Una voce del rapporto. Sul posto `nelBackup` dice dove il file è tornato (o tornerebbe) nel backup; per i
+    /// doppioni rifatti (che non erano nel risultato) tipo, percorso, origine e dimensione si danno a parte.
+    func voce(_ k: ChiaveOperazione, _ s: StatoOperazione, _ esito: EsitoAnnullamento, _ motivo: String? = nil,
+              nelBackup: String? = nil, tipo tipoDato: TipoScritto? = nil, a aDato: String? = nil, da daDato: String? = nil,
+              dim dimData: UInt64? = nil) {
         let tipo: TipoScritto
         let n: Int?
         switch k {
@@ -299,20 +340,21 @@ final class LavoroAnnullamento {
         case .vista(let x): tipo = .vista; n = x
         case .prodotto: tipo = .prodotto; n = nil
         }
-        let dim = s.dim ?? 0
-        voci.append(VoceAnnullamento(tipo: tipo, n: n, a: s.a ?? "", da: s.da, dim: dim, esito: esito, motivo: motivo))
+        let dim = dimData ?? s.dim ?? 0
+        voci.append(VoceAnnullamento(tipo: tipoDato ?? tipo, n: n, a: aDato ?? s.a ?? "", da: daDato ?? s.da, dim: dim,
+                                     esito: esito, motivo: motivo, nelBackup: nelBackup))
         conti.aggiungi(esito, dim)
     }
 
     /// Il file resta: con --si la riga «tenuto» nel registro, con il motivo.
-    private func tieni(_ k: ChiaveOperazione, _ s: StatoOperazione, _ motivo: String) throws {
+    func tieni(_ k: ChiaveOperazione, _ s: StatoOperazione, _ motivo: String) throws {
         if let r = registro {
             try r.scrivi(RigaRegistro(k, t: r.adesso(), fase: .tenuto, a: s.a, motivo: motivo), scarica: false)
         }
         voce(k, s, .daControllare, motivo)
     }
 
-    private static func motivo(_ e: Error) -> String {
+    static func motivo(_ e: Error) -> String {
         if let n = e as? NonTolto { return n.description }
         if case ErroreRecinto.fuoriDallaDestinazione(let p)? = e as? ErroreRecinto {
             return "«\(p)» non è più una cartella vera (forse un collegamento che porta fuori): non la seguo e non tolgo nulla lì dentro"
@@ -320,7 +362,7 @@ final class LavoroAnnullamento {
         return "errore: \(e)"
     }
 
-    private func annulla(_ k: ChiaveOperazione, _ s: StatoOperazione) throws {
+    func annulla(_ k: ChiaveOperazione, _ s: StatoOperazione) throws {
         guard let a = s.a, let componenti = try? Recinto.componenti(a), componenti.first != Recinto.cartellaLavoro else {
             try tieni(k, s, "percorso non valido nel registro: non tocco nulla")
             return
@@ -359,7 +401,9 @@ final class LavoroAnnullamento {
         case .file(let dimensione, _):
             do {
                 let attesa = try attesa(k, s)
-                let da = try originaleDi(k, s)
+                // sul posto una vista mostra un file che è nel risultato (non nel backup): si confronta con quello
+                let veroNelRisultato: [String]? = sulPosto != nil ? try fileVeroDellaVista(k, s) : nil
+                let da = veroNelRisultato == nil ? try originaleDi(k, s) : nil
                 guard let registro = registro else {
                     // anteprima: controlli veloci, senza leggere i file
                     if dimensione != attesa.dim {
@@ -367,11 +411,25 @@ final class LavoroAnnullamento {
                             + "(\(dimensione) byte invece di \(attesa.dim)): è stato cambiato dopo la copia, resterebbe")
                     }
                     if let da = da, let m = controlloVeloce(da, dim: attesa.dim) { throw NonTolto(m) }
+                    if let vero = veroNelRisultato {
+                        guard case .file(let d, _) = try recinto.tipo(vero), d == attesa.dim else {
+                            throw NonTolto("il file che questa vista mostra non è nel risultato, uguale: la vista resterebbe")
+                        }
+                    }
                     voce(k, s, .daTogliere)
                     return
                 }
                 let interrompi = opzioni.interruzione == toltiInQuestoGiro
-                let originale: ((ImprontaFile) throws -> Void)? = da.map { d in { try self.controllaOriginale(d, $0) } }
+                var originale: ((ImprontaFile) throws -> Void)? = da.map { d in { try self.controllaOriginale(d, $0) } }
+                if let vero = veroNelRisultato {
+                    originale = { copia in
+                        let i = try self.recinto.impronta(vero)
+                        guard i.dim == copia.dim, i.sha256 == copia.sha256 else {
+                            throw NonTolto("il file che questa vista mostra («\(vero.joined(separator: "/"))») non è più uguale "
+                                + "alla vista: non la tolgo")
+                        }
+                    }
+                }
                 if try recinto.togliScritto(componenti, chiave: k, attesa: attesa, registro: registro,
                                             originale: originale, interrompi: interrompi) != nil {
                     toltiInQuestoGiro += 1
@@ -388,7 +446,7 @@ final class LavoroAnnullamento {
     }
 
     /// I temporanei dell'operazione (uno per tentativo, nella cartella del file).
-    private func temporanei(_ s: StatoOperazione, _ cartella: [String]) {
+    func temporanei(_ s: StatoOperazione, _ cartella: [String]) {
         for p in s.parti {
             let percorso = (cartella + [p]).joined(separator: "/")
             if let r = registro {
@@ -447,6 +505,7 @@ final class LavoroAnnullamento {
     // MARK: rapporto
 
     func rapporto(esecuzione: String) -> RapportoAnnullamento {
+        if let sp = sulPosto { return rapportoSulPosto(esecuzione: esecuzione, sp) }
         let destinazione = recinto.radice.path
         let daControllare = conti.conto(.daControllare)
         let tolti = conti.conto(.tolto)

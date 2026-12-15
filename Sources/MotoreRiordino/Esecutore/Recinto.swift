@@ -24,6 +24,14 @@
 //    rinomino. Non è atomico (un altro programma potrebbe creare lo stesso nome nell'istante in mezzo), ma la
 //    cartella del risultato è nostra e bloccata (`blocca`). Il modo usato finisce nel rapporto.
 // [DA VERIFICARE su un Mac vero] quale modo funziona su exFAT e sui dischi di rete.
+//
+// RIORDINO SUL POSTO (passo 6, spec § 9.2): il Recinto si apre con `init(sulPosto:destinazione:crea:)`. La
+// destinazione è una cartella nuova DENTRO il backup, figlia diretta della sua cartella («<backup>/Riordinato»), e il
+// Recinto tiene aperte tutte e due: il lato `destinazione` (come sempre) e il lato `backup`, da cui si legge e da cui
+// si SPOSTANO i file sciolti con una rinomina esclusiva (mai copia e cancella: `sposta`). Dal lato backup non si
+// entra mai nella cartella del risultato né in «.riordino». Nel backup il Recinto scrive solo per annullare: rimette
+// un file al suo posto (`rimetti`, rinomina esclusiva) o rifà un doppione di uno zip tolto (`scriviNuovo` con
+// `lato: .backup`, file nuovo, mai sopra un altro). Gli zip svuotati si tolgono solo dalla RimozioneControllata.
 
 import Foundation
 #if canImport(Glibc)
@@ -49,6 +57,10 @@ public enum ErroreRecinto: Error, Equatable, Sendable, CustomStringConvertible {
     case nonSupportato(String)
     /// Errore del sistema: cosa si stava facendo, codice errno.
     case sistema(String, Int32)
+    /// Sul posto: un percorso del backup che entrerebbe nella cartella del risultato (o in «.riordino»).
+    case nellaDestinazione(String)
+    /// Sul posto: il file da spostare sta su un altro disco (una rinomina non basta, e copiare non si fa).
+    case altroDisco(String)
 
     public var description: String {
         switch self {
@@ -60,6 +72,9 @@ public enum ErroreRecinto: Error, Equatable, Sendable, CustomStringConvertible {
         case .occupato: return "un'altra copia sta già lavorando su questa destinazione"
         case .nonSupportato(let m): return m
         case .sistema(let cosa, let e): return "\(cosa): \(String(cString: strerror(e))) (errno \(e))"
+        case .nellaDestinazione(let p): return "«\(p)» è nella cartella del risultato, non nel backup: rifiutato"
+        case .altroDisco(let p):
+            return "«\(p)» sta su un altro disco: sul posto si sposta solo con una rinomina, per un altro disco usa «riordino copia»"
         }
     }
 }
@@ -111,6 +126,12 @@ public struct Istante: Sendable, Equatable {
         self.secondi = secondi
         self.nano = nano
     }
+}
+
+/// Da quale parte del Recinto si lavora: la cartella del risultato (sempre) o, sul posto, il backup che la contiene.
+public enum Lato: Sendable, Equatable {
+    case destinazione
+    case backup
 }
 
 public enum ModoRinomina: String, Codable, Sendable {
@@ -170,8 +191,16 @@ public final class Recinto {
     /// La cartella di destinazione, con i collegamenti già risolti.
     public let radice: URL
     private let fdRadice: Int32
+    /// Sul posto: la cartella del backup (che contiene la destinazione) e il nome della destinazione lì dentro.
+    public let backup: URL?
+    private let fdBackup: Int32?
+    let nomeNelBackup: String?
     /// Solo per le prove: obbliga a usare un modo di rinomina.
     var modoForzato: ModoRinomina?
+    /// Solo per le prove: nella rinomina con collegamento fisico si ferma fra il collegamento e la rimozione del nome
+    /// vecchio, come se mancasse la corrente (restano due nomi dello stesso file). Vale per i file spostati, non per
+    /// i temporanei che il programma scrive e poi rinomina.
+    var interrompiDopoCollegamento = false
     /// Il modo di rinomina usato l'ultima volta (per il rapporto).
     public private(set) var modoUsato: ModoRinomina?
 
@@ -206,9 +235,51 @@ public final class Recinto {
         }
         fdRadice = fd
         radice = dest
+        backup = nil
+        fdBackup = nil
+        nomeNelBackup = nil
     }
 
-    deinit { close(fdRadice) }
+    /// Sul posto: apre il backup e la destinazione, che deve essere una cartella FIGLIA DIRETTA del backup con un nome
+    /// semplice e non nascosto. Con `crea` la destinazione nasce se non c'è. Rifiuta tutto il resto.
+    public init(sulPosto cartellaBackup: URL, destinazione: URL, crea: Bool) throws {
+        let dest = EsameDestinazione.risolvi(destinazione)
+        let sorg = EsameDestinazione.risolvi(cartellaBackup)
+        let nome = dest.lastPathComponent
+        func chiave(_ u: URL) -> String { Percorsi.nfc(u.path).lowercased() }
+        guard chiave(dest.deletingLastPathComponent()) == chiave(sorg), Recinto.nomeSemplice(nome), !nome.hasPrefix(".")
+        else {
+            throw ErroreRecinto.percorsoNonValido(dest.path)
+        }
+        let fdB = open(sorg.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fdB >= 0 else { throw ErroreRecinto.sistema("apro il backup «\(sorg.path)»", errno) }
+        if crea {
+            if mkdirat(fdB, nome, 0o755) == 0 {
+                do { try Recinto.scaricaCartella(fdB) } catch { close(fdB); throw error }
+            } else if errno != EEXIST {
+                let e = errno
+                close(fdB)
+                throw ErroreRecinto.sistema("creo la cartella del risultato «\(dest.path)»", e)
+            }
+        }
+        let fd = openat(fdB, nome, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            let e = errno
+            close(fdB)
+            if e == ELOOP || e == ENOTDIR { throw ErroreRecinto.fuoriDallaDestinazione(dest.path) }
+            throw ErroreRecinto.sistema("apro la cartella del risultato «\(dest.path)»", e)
+        }
+        fdRadice = fd
+        radice = dest
+        backup = sorg
+        fdBackup = fdB
+        nomeNelBackup = nome
+    }
+
+    deinit {
+        close(fdRadice)
+        if let b = fdBackup { close(b) }
+    }
 
     // MARK: - controlli sui percorsi
 
@@ -239,12 +310,32 @@ public final class Recinto {
         }
     }
 
+    /// Sul posto, un percorso del backup: non deve entrare nella cartella del risultato né in «.riordino».
+    func controllaNelBackup(_ componenti: [String]) throws {
+        guard let nome = nomeNelBackup else {
+            throw ErroreRecinto.nonSupportato("questo lavoro non è sul posto: nel backup non si tocca nulla")
+        }
+        if let primo = componenti.first,
+           NomiSicuri.chiave([primo]) == NomiSicuri.chiave([nome]) || primo == Recinto.cartellaLavoro {
+            throw ErroreRecinto.nellaDestinazione(componenti.joined(separator: "/"))
+        }
+    }
+
     // MARK: - cartelle
 
-    /// Apre (e con `crea` crea) una cartella dentro la destinazione, un nome alla volta, senza seguire collegamenti.
-    func apriCartella(_ componenti: [String], crea: Bool) throws -> CartellaAperta {
+    /// Apre (e con `crea` crea) una cartella dentro la destinazione (o, sul posto, dentro il backup), un nome alla
+    /// volta, senza seguire collegamenti.
+    func apriCartella(_ componenti: [String], crea: Bool, lato: Lato = .destinazione) throws -> CartellaAperta {
         if !componenti.isEmpty { try Recinto.controlla(componenti) }
-        var fd = dup(fdRadice)
+        let base: Int32
+        switch lato {
+        case .destinazione:
+            base = fdRadice
+        case .backup:
+            try controllaNelBackup(componenti)
+            base = fdBackup!
+        }
+        var fd = dup(base)
         guard fd >= 0 else { throw ErroreRecinto.sistema("apro la destinazione", errno) }
         for (i, c) in componenti.enumerated() {
             var nuovo = openat(fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -272,11 +363,12 @@ public final class Recinto {
     }
 
     /// Cosa c'è a questo percorso, senza seguire i collegamenti. Una cartella che manca lungo la strada = `nessuna`.
-    public func tipo(_ componenti: [String]) throws -> TipoVoceDisco {
+    public func tipo(_ componenti: [String], lato: Lato = .destinazione) throws -> TipoVoceDisco {
         try Recinto.controlla(componenti)
+        if lato == .backup { try controllaNelBackup(componenti) }
         let cartella: CartellaAperta
         do {
-            cartella = try apriCartella(Array(componenti.dropLast()), crea: false)
+            cartella = try apriCartella(Array(componenti.dropLast()), crea: false, lato: lato)
         } catch ErroreRecinto.sistema(_, let e) where e == ENOENT {
             return .nessuna
         }
@@ -309,15 +401,17 @@ public final class Recinto {
     /// torna, e lo si sa solo dopo l'ultimo pezzo), il file non nasce. `controlla` riceve le impronte di quello che
     /// si è scritto PRIMA della rinomina: se lancia un errore (dimensione o impronta diverse da quelle attese), il
     /// file non nasce.
+    /// Con `lato: .backup` (solo sul posto, solo per annullare) il file nuovo nasce nel backup.
     @discardableResult
-    public func scriviNuovo(_ componenti: [String], parte: String, modifica: Istante?,
+    public func scriviNuovo(_ componenti: [String], parte: String, modifica: Istante?, lato: Lato = .destinazione,
                             controlla: ((ImprontaFile) throws -> Void)? = nil,
                             produci: (_ scrivi: ([UInt8]) throws -> Void) throws -> Void) throws -> ImprontaFile {
         try Recinto.controlla(componenti)
+        if lato == .backup { try controllaNelBackup(componenti) }
         guard Recinto.nomeSemplice(parte), parte.hasPrefix(Recinto.prefissoTemporaneo) else {
             throw ErroreRecinto.percorsoNonValido(parte)
         }
-        let cartella = try apriCartella(Array(componenti.dropLast()), crea: true)
+        let cartella = try apriCartella(Array(componenti.dropLast()), crea: true, lato: lato)
         let nome = componenti.last!
         if try Recinto.tipo(in: cartella.fd, nome) != .nessuna {
             throw ErroreRecinto.esisteGia(componenti.joined(separator: "/"))
@@ -367,6 +461,12 @@ public final class Recinto {
 
     /// Rinomina `da` in `a` nella stessa cartella senza mai sovrascrivere (vedi in cima al file).
     func rinominaEsclusiva(_ cartella: Int32, _ da: String, _ a: String) throws {
+        try rinominaEsclusiva(cartella, da, cartella, a)
+    }
+
+    /// Rinomina `da` (nella cartella `cartellaDa`) in `a` (nella cartella `cartellaA`) senza mai sovrascrivere. Le due
+    /// cartelle devono stare sullo stesso disco: altrimenti `altroDisco` (non si copia mai al posto di rinominare).
+    func rinominaEsclusiva(_ cartellaDa: Int32, _ da: String, _ cartellaA: Int32, _ a: String) throws {
         var modi: [ModoRinomina]
         if let f = modoForzato {
             modi = [f]
@@ -381,47 +481,102 @@ public final class Recinto {
             switch modo {
             case .renameExcl:
                 #if os(macOS)
-                if renameatx_np(cartella, da, cartella, a, UInt32(RENAME_EXCL)) == 0 {
+                if renameatx_np(cartellaDa, da, cartellaA, a, UInt32(RENAME_EXCL)) == 0 {
                     modoUsato = modo
                     return
                 }
                 let e = errno
                 if e == EEXIST { throw ErroreRecinto.esisteGia(a) }
+                if e == EXDEV { throw ErroreRecinto.altroDisco(da) }
                 if e == ENOTSUP || e == EINVAL { continue }   // il disco non conosce RENAME_EXCL: provo il modo dopo
                 throw ErroreRecinto.sistema("rinomino «\(da)» in «\(a)»", e)
                 #else
                 continue
                 #endif
             case .collegamento:
-                if linkat(cartella, da, cartella, a, 0) == 0 {
+                if linkat(cartellaDa, da, cartellaA, a, 0) == 0 {
                     modoUsato = modo
-                    let e = Recinto.togliNome(cartella, da, cartellaVuota: false)   // il nome temporaneo, nostro
-                    if e != 0 { throw ErroreRecinto.sistema("tolgo il nome temporaneo «\(da)»", e) }
+                    // prova: due nomi, stesso file (solo per i file spostati, non per i temporanei appena scritti)
+                    if interrompiDopoCollegamento && !da.hasPrefix(Recinto.prefissoTemporaneo) { throw InterruzioneSimulata() }
+                    let e = Recinto.togliNome(cartellaDa, da, cartellaVuota: false)   // il nome vecchio dello stesso file
+                    if e != 0 { throw ErroreRecinto.sistema("tolgo il nome vecchio «\(da)»", e) }
                     return
                 }
                 let e = errno
                 if e == EEXIST { throw ErroreRecinto.esisteGia(a) }
+                if e == EXDEV { throw ErroreRecinto.altroDisco(da) }
                 if e == EPERM || e == ENOTSUP || e == EOPNOTSUPP || e == ENOSYS || e == EMLINK { continue }
                 throw ErroreRecinto.sistema("collego «\(da)» a «\(a)»", e)
             case .controllo:
-                if try Recinto.tipo(in: cartella, a) != .nessuna { throw ErroreRecinto.esisteGia(a) }
-                if renameat(cartella, da, cartella, a) == 0 {
+                if try Recinto.tipo(in: cartellaA, a) != .nessuna { throw ErroreRecinto.esisteGia(a) }
+                if renameat(cartellaDa, da, cartellaA, a) == 0 {
                     modoUsato = modo
                     return
                 }
-                throw ErroreRecinto.sistema("rinomino «\(da)» in «\(a)»", errno)
+                let e = errno
+                if e == EXDEV { throw ErroreRecinto.altroDisco(da) }
+                throw ErroreRecinto.sistema("rinomino «\(da)» in «\(a)»", e)
             }
         }
         throw ErroreRecinto.nonSupportato("questo disco non sa rinominare un file senza rischiare di sovrascriverne un altro")
     }
 
+    // MARK: - spostare (solo sul posto)
+
+    /// Sposta un file sciolto del backup nella destinazione con una rinomina esclusiva (spec § 9.2: mai copia e
+    /// cancella). `identita` è lo stato del file quando se ne è letta l'impronta: se nel frattempo è cambiato, non si
+    /// sposta. Dopo la rinomina si controlla che al nome nuovo ci sia lo stesso file (stesso disco e numero, stessa
+    /// dimensione e data di modifica): una rinomina non tocca i dati. Restituisce lo stato del file al nome nuovo.
+    @discardableResult
+    public func sposta(daBackup da: [String], a: [String], identita: stat) throws -> stat {
+        try spostaFra(da, .backup, a, .destinazione, identita: identita)
+    }
+
+    /// Annullamento sul posto: rimette nel backup un file della destinazione (rinomina esclusiva, crea le cartelle
+    /// che mancano nel backup). Mai sopra un file che c'è già: allora `esisteGia` e il file resta dov'è.
+    @discardableResult
+    public func rimetti(da: [String], aBackup a: [String], identita: stat) throws -> stat {
+        try spostaFra(da, .destinazione, a, .backup, identita: identita)
+    }
+
+    private func spostaFra(_ da: [String], _ latoDa: Lato, _ a: [String], _ latoA: Lato, identita: stat) throws -> stat {
+        try Recinto.controlla(da)
+        try Recinto.controlla(a)
+        if latoDa == .backup { try controllaNelBackup(da) }
+        if latoA == .backup { try controllaNelBackup(a) }
+        guard da.first != Recinto.cartellaLavoro || latoDa == .backup, a.first != Recinto.cartellaLavoro || latoA == .backup
+        else {
+            throw ErroreRecinto.percorsoNonValido(a.joined(separator: "/"))
+        }
+        let origine = try apriCartella(Array(da.dropLast()), crea: false, lato: latoDa)
+        let arrivo = try apriCartella(Array(a.dropLast()), crea: true, lato: latoA)
+        var prima = stat()
+        guard fstatat(origine.fd, da.last!, &prima, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw ErroreRecinto.sistema("guardo «\(da.joined(separator: "/"))»", errno)
+        }
+        guard prima.st_mode & S_IFMT == S_IFREG else { throw ErroreRecinto.fuoriDallaDestinazione(da.joined(separator: "/")) }
+        guard Recinto.stessoFile(prima, identita) else {
+            throw NonTolto("«\(da.joined(separator: "/"))» è cambiato dopo che ne ho letto l'impronta: non lo sposto")
+        }
+        if try Recinto.tipo(in: arrivo.fd, a.last!) != .nessuna { throw ErroreRecinto.esisteGia(a.joined(separator: "/")) }
+        try rinominaEsclusiva(origine.fd, da.last!, arrivo.fd, a.last!)
+        try Recinto.scaricaCartella(arrivo.fd)
+        try Recinto.scaricaCartella(origine.fd)
+        var dopo = stat()
+        guard fstatat(arrivo.fd, a.last!, &dopo, AT_SYMLINK_NOFOLLOW) == 0, Recinto.stessiDati(prima, dopo) else {
+            throw NonCorrisponde(description: "dopo lo spostamento a «\(a.joined(separator: "/"))» non c'è lo stesso file")
+        }
+        return dopo
+    }
+
     // MARK: - rilettura
 
-    /// Rilegge un file della destinazione (senza seguire collegamenti) e ne passa i byte a pezzi.
-    /// Sul Mac senza la cache del sistema (F_NOCACHE): si legge davvero quello che c'è sul disco.
-    public func leggi(_ componenti: [String], _ ricevi: ([UInt8]) throws -> Void) throws {
+    /// Rilegge un file della destinazione (o, sul posto, del backup), senza seguire collegamenti, e ne passa i byte
+    /// a pezzi. Sul Mac senza la cache del sistema (F_NOCACHE): si legge davvero quello che c'è sul disco.
+    public func leggi(_ componenti: [String], lato: Lato = .destinazione, _ ricevi: ([UInt8]) throws -> Void) throws {
         try Recinto.controlla(componenti)
-        let cartella = try apriCartella(Array(componenti.dropLast()), crea: false)
+        if lato == .backup { try controllaNelBackup(componenti) }
+        let cartella = try apriCartella(Array(componenti.dropLast()), crea: false, lato: lato)
         let fd = openat(cartella.fd, componenti.last!, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             let e = errno
@@ -456,10 +611,58 @@ public final class Recinto {
     }
 
     /// Rilegge un file e ne calcola dimensione, SHA-256 e CRC-32.
-    public func impronta(_ componenti: [String]) throws -> ImprontaFile {
+    public func impronta(_ componenti: [String], lato: Lato = .destinazione) throws -> ImprontaFile {
         var calcolo = CalcoloImpronta()
-        try leggi(componenti) { calcolo.aggiungi($0) }
+        try leggi(componenti, lato: lato) { calcolo.aggiungi($0) }
         return calcolo.fine()
+    }
+
+    /// Rilegge un file normale (mai un collegamento) e restituisce l'impronta e lo stato del file, controllando che
+    /// non sia cambiato mentre lo si leggeva. Serve a spostare (sul posto) solo il file di cui si è letta l'impronta.
+    public func improntaEStato(_ componenti: [String], lato: Lato) throws -> (ImprontaFile, stat) {
+        try Recinto.controlla(componenti)
+        if lato == .backup { try controllaNelBackup(componenti) }
+        let percorso = componenti.joined(separator: "/")
+        let cartella = try apriCartella(Array(componenti.dropLast()), crea: false, lato: lato)
+        let fd = openat(cartella.fd, componenti.last!, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else {
+            let e = errno
+            if e == ELOOP { throw ErroreRecinto.fuoriDallaDestinazione(percorso) }
+            throw ErroreRecinto.sistema("apro «\(percorso)»", e)
+        }
+        defer { close(fd) }
+        var prima = stat()
+        guard fstat(fd, &prima) == 0, prima.st_mode & S_IFMT == S_IFREG else {
+            throw ErroreRecinto.fuoriDallaDestinazione(percorso)
+        }
+        let impronta = try Recinto.impronta(fd: fd, percorso)
+        var dopo = stat()
+        guard fstat(fd, &dopo) == 0, Recinto.stessoFile(prima, dopo), UInt64(dopo.st_size) == impronta.dim else {
+            throw NonCorrisponde(description: "«\(percorso)» è cambiato mentre lo leggevo")
+        }
+        var ora = stat()
+        guard fstatat(cartella.fd, componenti.last!, &ora, AT_SYMLINK_NOFOLLOW) == 0, Recinto.stessoFile(ora, dopo) else {
+            throw NonCorrisponde(description: "«\(percorso)» è stato sostituito mentre lo leggevo")
+        }
+        return (impronta, dopo)
+    }
+
+    /// Lo stato di un file (senza seguire collegamenti), o nil se non c'è.
+    public func stato(_ componenti: [String], lato: Lato = .destinazione) throws -> stat? {
+        try Recinto.controlla(componenti)
+        if lato == .backup { try controllaNelBackup(componenti) }
+        let cartella: CartellaAperta
+        do {
+            cartella = try apriCartella(Array(componenti.dropLast()), crea: false, lato: lato)
+        } catch ErroreRecinto.sistema(_, let e) where e == ENOENT {
+            return nil
+        }
+        var st = stat()
+        if fstatat(cartella.fd, componenti.last!, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+            if errno == ENOENT { return nil }
+            throw ErroreRecinto.sistema("guardo «\(componenti.joined(separator: "/"))»", errno)
+        }
+        return st
     }
 
     /// Dimensione, SHA-256 e CRC-32 di un file già aperto.

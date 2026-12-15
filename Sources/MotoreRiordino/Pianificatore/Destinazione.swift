@@ -34,34 +34,54 @@ enum EsameDestinazione {
             esistente = esistente.deletingLastPathComponent()
         }
         let attributiSorgente = try? fm.attributesOfItem(atPath: sorg.path)
-        let attributiDest = try? fm.attributesOfItem(atPath: esistente.path)
+        let disco = volume(di: esistente)
         var stessoVolume: Bool?
-        if let a = (attributiSorgente?[.systemNumber] as? NSNumber)?.uint64Value,
-           let b = (attributiDest?[.systemNumber] as? NSNumber)?.uint64Value {
+        if let a = (attributiSorgente?[.systemNumber] as? NSNumber)?.uint64Value, let b = disco.dispositivo {
             stessoVolume = a == b
         }
         let scrivibile: Bool? = fm.isWritableFile(atPath: esistente.path)
-        var liberi = ((try? fm.attributesOfFileSystem(forPath: esistente.path))?[.systemFreeSize] as? NSNumber)?.uint64Value
-        var tipoVolume: String?
-        var cloni: Bool?
-        #if os(macOS)
-        // Sul Mac: lo spazio «per un uso importante» comprende quello che il sistema può liberare da solo.
-        if let v = try? esistente.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
-                                                         .volumeSupportsFileCloningKey]) {
-            if let c = v.volumeAvailableCapacityForImportantUsage, c > 0 { liberi = UInt64(c) }
-            cloni = v.volumeSupportsFileCloning
-        }
-        // Il nome del tipo di volume (apfs, exfat…) esiste solo da macOS 13.3: prima resta sconosciuto.
-        if #available(macOS 13.3, *),
-           let v = try? esistente.resourceValues(forKeys: [.volumeTypeNameKey]) {
-            tipoVolume = v.volumeTypeName?.lowercased()
-        }
-        #endif
+        let liberi = disco.liberi
+        let tipoVolume = disco.tipo
+        let cloni = disco.cloni
         let usabile = (!esiste || eCartella) && !dentroIlBackup && !contieneIlBackup && scrivibile != false
         return InfoDestinazione(percorso: dest.path, esiste: esiste, eCartella: eCartella, vuota: vuota,
                                 dentroIlBackup: dentroIlBackup, contieneIlBackup: contieneIlBackup,
                                 stessoVolume: stessoVolume, scrivibile: scrivibile, tipoVolume: tipoVolume,
                                 cloni: cloni, liberi: liberi, usabile: usabile)
+    }
+
+    /// Quello che si sa del disco che contiene una cartella che esiste (solo lettura).
+    struct Volume {
+        /// Numero del disco (st_dev): due cartelle con lo stesso numero sono sullo stesso disco.
+        var dispositivo: UInt64?
+        var liberi: UInt64?
+        /// apfs, exfat, … (solo sul Mac, da macOS 13.3).
+        var tipo: String?
+        var cloni: Bool?
+        /// Falso per i dischi di rete (solo sul Mac; altrove nil = non si sa).
+        var locale: Bool?
+    }
+
+    static func volume(di esistente: URL) -> Volume {
+        let fm = FileManager.default
+        var v = Volume()
+        v.dispositivo = ((try? fm.attributesOfItem(atPath: esistente.path))?[.systemNumber] as? NSNumber)?.uint64Value
+        v.liberi = ((try? fm.attributesOfFileSystem(forPath: esistente.path))?[.systemFreeSize] as? NSNumber)?.uint64Value
+        #if os(macOS)
+        // Sul Mac: lo spazio «per un uso importante» comprende quello che il sistema può liberare da solo.
+        if let r = try? esistente.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+                                                          .volumeSupportsFileCloningKey, .volumeIsLocalKey]) {
+            if let c = r.volumeAvailableCapacityForImportantUsage, c > 0 { v.liberi = UInt64(c) }
+            v.cloni = r.volumeSupportsFileCloning
+            v.locale = r.volumeIsLocal
+        }
+        // Il nome del tipo di volume (apfs, exfat…) esiste solo da macOS 13.3: prima resta sconosciuto.
+        if #available(macOS 13.3, *),
+           let r = try? esistente.resourceValues(forKeys: [.volumeTypeNameKey]) {
+            v.tipo = r.volumeTypeName?.lowercased()
+        }
+        #endif
+        return v
     }
 
     /// Percorso vero, con i collegamenti risolti anche se la cartella non esiste ancora

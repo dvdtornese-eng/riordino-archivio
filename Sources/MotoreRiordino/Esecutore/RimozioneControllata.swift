@@ -10,9 +10,19 @@
 //  3. `togliScritto`: un file che il registro dice SCRITTO dal programma (annullamento della copia nuova), con
 //     tutti i controlli scritti sopra la funzione e le righe «togli» (portata sul disco PRIMA) → «tolto»;
 //  4. `togliCartellaVuota`: una cartella sopra un percorso scritto dal programma, solo se è vuota.
-// Mai il backup (il Recinto rifiuta una destinazione dentro il backup o che lo contiene), mai `.riordino/` (la
-// storia), mai un file che il registro non nomina, mai un file cambiato dopo la copia. Nessun'altra parte del
-// motore toglie qualcosa: lo controlla la prova RecintoTests.testSoloIlRecintoScrive.
+// Nella copia nuova mai il backup (il Recinto rifiuta una destinazione dentro il backup o che lo contiene), mai
+// `.riordino/` (la storia), mai un file che il registro non nomina, mai un file cambiato dopo la copia.
+//
+// RIORDINO SUL POSTO (passo 6): due strade in più, le sole che toccano il backup:
+//  5. `togliZipSvuotato`: uno zip del backup il cui contenuto è TUTTO nella destinazione, verificato. Solo con il
+//     consenso registrato (`ConsensoRegistrato`, che nasce solo dalla riga «consenso» del registro), solo se i
+//     controlli passati da chi chiama tornano (elenco dello zip riletto adesso = file del piano, ogni file riletto
+//     nella destinazione con la sua impronta), solo se lo zip non è cambiato mentre lo si controllava, con le righe
+//     «togli» (sul disco PRIMA) → «tolto». Si toglie davvero (spec D3): lo spazio serve subito;
+//  6. `togliDoppioNome`: un file che ha DUE nomi (collegamento fisico fatto, nome vecchio non ancora tolto: uno
+//     spostamento interrotto) perde quello vecchio, solo se i due nomi portano allo stesso file (stesso disco e
+//     numero). Non si perde nessun byte: il file resta con l'altro nome.
+// Nessun'altra parte del motore toglie qualcosa: lo controlla la prova RecintoTests.testSoloIlRecintoScrive.
 //
 // Si toglie davvero (unlink), non nel Cestino: sul Mac il Cestino di un disco esterno non libera spazio finché non
 // si svuota (spec § 3.3), su Linux non c'è, e quello che si toglie è una COPIA il cui originale è ancora nel backup,
@@ -68,20 +78,27 @@ extension Recinto {
     /// Toglie un temporaneo del programma: solo nomi «.riordino-parte-…», solo file normali (mai cartelle o
     /// collegamenti). Se non c'è, non fa nulla e restituisce falso. Con il `registro` (annullamento) il temporaneo
     /// deve essere nominato da una riga «intento», e la rimozione si scrive: «togli» (sul disco) → «tolto».
+    /// Con `lato: .backup` (solo annullamento sul posto) il temporaneo è nel backup e il registro deve nominarlo in
+    /// una riga «ricrea».
     @discardableResult
-    public func togliTemporaneo(cartella componenti: [String], nome: String, registro: Registro? = nil) throws -> Bool {
+    public func togliTemporaneo(cartella componenti: [String], nome: String, registro: Registro? = nil,
+                                lato: Lato = .destinazione) throws -> Bool {
         let percorso = (componenti + [nome]).joined(separator: "/")
         guard Recinto.nomeSemplice(nome), nome.hasPrefix(Recinto.prefissoTemporaneo) else {
             throw ErroreRecinto.nonUnTemporaneo(percorso)
         }
-        if let r = registro {
+        if lato == .backup {
+            guard let r = registro, r.lettura.temporaneiNelBackup.contains(percorso) else {
+                throw NonTolto("il registro non nomina il temporaneo «\(percorso)» nel backup: non lo tolgo")
+            }
+        } else if let r = registro {
             guard componenti.first != Recinto.cartellaLavoro, r.lettura.temporanei.contains(percorso) else {
                 throw NonTolto("il registro non nomina il temporaneo «\(percorso)»: non lo tolgo")
             }
         }
         let cartella: CartellaAperta
         do {
-            cartella = try apriCartella(componenti, crea: false)
+            cartella = try apriCartella(componenti, crea: false, lato: lato)
         } catch ErroreRecinto.sistema(_, let e) where e == ENOENT {
             return false
         }
@@ -90,14 +107,15 @@ extension Recinto {
         case .file: break
         case .cartella, .altro: throw ErroreRecinto.nonUnTemporaneo(percorso)
         }
+        let azione = lato == .backup ? "temporaneo-nel-backup" : "temporaneo"
         if let r = registro {
-            try r.scrivi(RigaRegistro(t: r.adesso(), fase: .togli, azione: "temporaneo", a: percorso), scarica: true)
+            try r.scrivi(RigaRegistro(t: r.adesso(), fase: .togli, azione: azione, a: percorso), scarica: true)
         }
         let e = Recinto.togliNome(cartella.fd, nome, cartellaVuota: false)
         if e != 0 && e != ENOENT { throw ErroreRecinto.sistema("tolgo il temporaneo «\(nome)»", e) }
         try Recinto.scaricaCartella(cartella.fd)
         if let r = registro {
-            try r.scrivi(RigaRegistro(t: r.adesso(), fase: .tolto, azione: "temporaneo", a: percorso), scarica: false)
+            try r.scrivi(RigaRegistro(t: r.adesso(), fase: .tolto, azione: azione, a: percorso), scarica: false)
         }
         return e == 0
     }
@@ -216,6 +234,87 @@ extension Recinto {
         return .tolta
     }
 
+    // MARK: - zip svuotati (riordino sul posto)
+
+    /// Toglie uno zip del BACKUP che il riordino sul posto ha svuotato (spec § 9.2, D3), SOLO se:
+    ///  1. il percorso è del backup (mai nella cartella del risultato né in «.riordino») e finisce in «.zip»;
+    ///  2. c'è il consenso di questo giro, scritto nel registro (`consenso` nasce solo da lì);
+    ///  3. è un file normale (non un collegamento), aperto senza seguire collegamenti;
+    ///  4. `controlla` non lancia errori: chi chiama ci rilegge l'elenco dello zip e, nella destinazione, ogni file che
+    ///     ne è uscito (o il file tenuto, per i doppioni), con le impronte del registro;
+    ///  5. lo zip non è cambiato né è stato sostituito mentre lo si controllava (stesso file, stesse date);
+    ///  6. riga «togli» (azione «zip») portata sul disco PRIMA di toglierlo; poi lo zip; poi lo scarico della
+    ///     cartella; poi la riga «tolto».
+    /// Se un controllo non torna: `NonTolto` con il motivo, e lo zip resta dov'è.
+    /// `interrompi` (solo prove): si ferma subito dopo aver tolto lo zip, prima della riga «tolto».
+    func togliZipSvuotato(_ componenti: [String], consenso: ConsensoRegistrato, registro: Registro,
+                          controlla: () throws -> Void, interrompi: Bool = false) throws {
+        try Recinto.controlla(componenti)
+        try controllaNelBackup(componenti)
+        let percorso = componenti.joined(separator: "/")
+        guard Percorsi.estensione(componenti.last!) == "zip" else {
+            throw NonTolto("«\(percorso)» non è uno zip: non lo tolgo")
+        }
+        guard consenso.parola == Registro.parolaConsenso, registro.lettura.consensi.contains(consenso.giro) else {
+            throw NonTolto("nel registro non c'è il consenso di questo giro: non tolgo «\(percorso)»")
+        }
+        let cartella: CartellaAperta
+        do {
+            cartella = try apriCartella(Array(componenti.dropLast()), crea: false, lato: .backup)
+        } catch ErroreRecinto.fuoriDallaDestinazione(let p) {
+            throw NonTolto("«\(p)» non è una cartella vera (forse un collegamento): non tolgo «\(percorso)»")
+        }
+        let nome = componenti.last!
+        let fd = openat(cartella.fd, nome, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else {
+            let e = errno
+            if e == ELOOP { throw NonTolto("«\(percorso)» è un collegamento: non lo tocco") }
+            throw ErroreRecinto.sistema("apro «\(percorso)»", e)
+        }
+        defer { close(fd) }
+        var prima = stat()
+        guard fstat(fd, &prima) == 0 else { throw ErroreRecinto.sistema("guardo «\(percorso)»", errno) }
+        guard prima.st_mode & S_IFMT == S_IFREG else { throw NonTolto("«\(percorso)» non è un file normale: non lo tocco") }
+        try controlla()
+        var ora = stat()
+        guard fstatat(cartella.fd, nome, &ora, AT_SYMLINK_NOFOLLOW) == 0, Recinto.stessoFile(prima, ora) else {
+            throw NonTolto("«\(percorso)» è cambiato mentre lo controllavo: non lo tolgo")
+        }
+        try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .togli, azione: "zip", da: percorso,
+                                         dim: UInt64(ora.st_size)), scarica: true)
+        let e = Recinto.togliNome(cartella.fd, nome, cartellaVuota: false)
+        if e != 0 && e != ENOENT { throw ErroreRecinto.sistema("tolgo «\(percorso)»", e) }
+        try Recinto.scaricaCartella(cartella.fd)
+        if interrompi { throw InterruzioneSimulata() }
+        try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .tolto, azione: "zip", da: percorso), scarica: true)
+    }
+
+    // MARK: - due nomi dello stesso file (spostamento interrotto)
+
+    /// Uno spostamento fatto con il collegamento fisico si è fermato fra il collegamento e la rimozione del nome
+    /// vecchio: lo stesso file ha un nome nel backup e uno nella destinazione. Toglie il nome dalla parte `togli`,
+    /// SOLO se tutti e due sono file normali e portano allo stesso file (stesso disco, stesso numero): il file resta,
+    /// con l'altro nome. Restituisce falso (e non tocca nulla) se non sono lo stesso file.
+    func togliDoppioNome(nelBackup b: [String], nellaDestinazione d: [String], togli: Lato) throws -> Bool {
+        try Recinto.controlla(b)
+        try Recinto.controlla(d)
+        try controllaNelBackup(b)
+        guard d.first != Recinto.cartellaLavoro else { throw ErroreRecinto.percorsoNonValido(d.joined(separator: "/")) }
+        let cb = try apriCartella(Array(b.dropLast()), crea: false, lato: .backup)
+        let cd = try apriCartella(Array(d.dropLast()), crea: false, lato: .destinazione)
+        var sb = stat(), sd = stat()
+        guard fstatat(cb.fd, b.last!, &sb, AT_SYMLINK_NOFOLLOW) == 0, fstatat(cd.fd, d.last!, &sd, AT_SYMLINK_NOFOLLOW) == 0,
+              sb.st_mode & S_IFMT == S_IFREG, sd.st_mode & S_IFMT == S_IFREG,
+              sb.st_dev == sd.st_dev, sb.st_ino == sd.st_ino, sb.st_nlink >= 2 else {
+            return false
+        }
+        let (cartella, nome) = togli == .backup ? (cb, b.last!) : (cd, d.last!)
+        let e = Recinto.togliNome(cartella.fd, nome, cartellaVuota: false)
+        if e != 0 { throw ErroreRecinto.sistema("tolgo il nome doppio «\(nome)»", e) }
+        try Recinto.scaricaCartella(cartella.fd)
+        return true
+    }
+
     // MARK: - aiuti
 
     /// Stesso file, non toccato: stesso disco, stesso numero, stessa dimensione, stesse date di modifica e di stato.
@@ -228,5 +327,16 @@ extension Recinto {
         let ca = (a.st_ctim.tv_sec, a.st_ctim.tv_nsec), cb = (b.st_ctim.tv_sec, b.st_ctim.tv_nsec)
         #endif
         return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size && ma == mb && ca == cb
+    }
+
+    /// Stesso file con gli stessi dati dopo una rinomina (che cambia solo la data di stato): stesso disco, stesso
+    /// numero, stessa dimensione, stessa data di modifica.
+    static func stessiDati(_ a: stat, _ b: stat) -> Bool {
+        #if canImport(Darwin)
+        let ma = (a.st_mtimespec.tv_sec, a.st_mtimespec.tv_nsec), mb = (b.st_mtimespec.tv_sec, b.st_mtimespec.tv_nsec)
+        #else
+        let ma = (a.st_mtim.tv_sec, a.st_mtim.tv_nsec), mb = (b.st_mtim.tv_sec, b.st_mtim.tv_nsec)
+        #endif
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size && ma == mb
     }
 }

@@ -4,6 +4,11 @@
 // zip troncati o illeggibili. SOLO LETTURA: niente viene scritto, spostato o cancellato.
 
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 /// Un file del backup: sciolto nella cartella oppure dentro uno zip.
 public struct Elemento: Sendable {
@@ -95,6 +100,9 @@ public struct Inventario: Sendable {
     public var librerieFoto: [String] = []
     public var parti: [SequenzaParti] = []
     public var percorsiDoppi = PercorsiDoppi()
+    /// Cartelle con un RISULTATO del programma (dentro c'è «.riordino/esecuzione.json»: una copia nuova o un riordino
+    /// sul posto). Non si contano nel backup: un backup riordinato non deve essere riconosciuto due volte.
+    public var risultati: [String] = []
 
     /// Lo stesso percorso compare in più zip.
     public struct PercorsiDoppi: Codable, Sendable {
@@ -126,7 +134,10 @@ public struct Inventario: Sendable {
                     inv.librerieFoto.append(relativo)
                     giro.skipDescendants()
                 } else if nome == ".riordino" {
-                    giro.skipDescendants()   // dati di lavoro del programma (passi successivi)
+                    giro.skipDescendants()   // dati di lavoro del programma
+                } else if Inventario.eRisultato(cartella.appendingPathComponent(relativo)) {
+                    inv.risultati.append(relativo)   // risultato del programma: non è backup
+                    giro.skipDescendants()
                 } else {
                     inv.cartelleSciolte += 1
                 }
@@ -164,6 +175,13 @@ public struct Inventario: Sendable {
         inv.parti = SequenzaParti.trova(nomiZip: inv.archivi.map { Percorsi.nome($0.nome) })
         inv.contaPercorsiDoppi()
         return inv
+    }
+
+    /// Vero se la cartella è un risultato del programma (copia nuova o riordino sul posto). Solo lettura.
+    public static func eRisultato(_ cartella: URL) -> Bool {
+        var st = stat()
+        let segno = cartella.appendingPathComponent(".riordino").appendingPathComponent("esecuzione.json").path
+        return lstat(segno, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
     }
 
     private mutating func aggiungiArchivio(relativo: String, dimensione: UInt64) {

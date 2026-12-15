@@ -52,7 +52,7 @@ extension LavoroCopia {
                     throw NonCorrisponde(description: "riletto, il file non è quello scritto e verificato prima: è cambiato nel risultato")
                 }
                 try Self.controllaAttese(riletto, v)
-                if v.azione == .copia, v.sha256 == nil, let e = inventario.elementi[safe: v.n - 1] {
+                if confrontaOriginali, v.azione == .copia, v.sha256 == nil, let e = inventario.elementi[safe: v.n - 1] {
                     // copia di un file sciolto: l'impronta si confronta con l'originale, riletto ora (§ 11.1)
                     let originale = try improntaOriginale(e)
                     if originale.sha256 != riletto.sha256 {
@@ -110,12 +110,12 @@ extension LavoroCopia {
         // 4. i conti (spec § 11.2)
         var c = ContiCopia()
         c.prima = piano.conti.nelBackup
-        c.primaSuDisco = inventario.archivi.reduce(UInt64(0)) { $0 + $1.dimensioneSuDisco }
-            + inventario.elementi.filter { $0.archivio == nil }.reduce(UInt64(0)) { $0 + $1.dimensione }
+        c.primaSuDisco = primaSuDisco ?? (inventario.archivi.reduce(UInt64(0)) { $0 + $1.dimensioneSuDisco }
+            + inventario.elementi.filter { $0.archivio == nil }.reduce(UInt64(0)) { $0 + $1.dimensione })
         for e in EsitoFile.allCases { c.perEsito[e.rawValue] = ContoFileByte() }
         for e in r.file { c.perEsito[e.esito.rawValue, default: ContoFileByte()].aggiungi(e.dim) }
         c.dopo = ContoFileByte(file: misurati.count, byte: misurati.values.reduce(0, +))
-        if !inventario.archivi.isEmpty {
+        if !inventario.archivi.isEmpty || piano.file.contains(where: { $0.azione == .estrai }) {
             c.differenze.append(DifferenzaByte(motivo: "zip: compressione e intestazioni (una volta estratti, i file occupano uno spazio diverso da quello dentro gli zip)",
                                                file: 0, byte: Int64(c.primaSuDisco) - Int64(c.prima.byte)))
         } else if c.primaSuDisco != c.prima.byte {

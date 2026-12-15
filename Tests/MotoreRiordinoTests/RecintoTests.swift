@@ -244,6 +244,22 @@ final class RecintoTests: XCTestCase {
             "\\b(Process|NSTask|posix_spawn|posix_spawnp|system|popen|execv|execve|execvp|fork|vfork)\\s*\\(")
         let togliNome = try NSRegularExpression(pattern: "\\btogliNome\\s*\\(")
         let unlinkat = try NSRegularExpression(pattern: "\\bunlinkat\\s*\\(")
+        // Sul posto (passo 6): un solo punto che sposta (la rinomina esclusiva del Recinto) e un solo punto che toglie.
+        // Le chiamate di sistema che danno un nome nuovo a un file stanno tutte nel Recinto; le porte che spostano
+        // o tolgono un file dell'utente si aprono solo da chi deve aprirle (riordino e annullamento sul posto), e il
+        // permesso di togliere uno zip svuotato nasce solo dal Registro, dopo la parola di consenso registrata.
+        let rinomine = try NSRegularExpression(pattern:
+            "\\b(rename|renameat|renameat2|renamex_np|renameatx_np|link|linkat)\\s*\\(")
+        let porte: [(nome: String, re: NSRegularExpression, file: Set<String>)] = [
+            ("ConsensoRegistrato(", try NSRegularExpression(pattern: "\\bConsensoRegistrato\\s*\\("), ["Esecutore/Registro.swift"]),
+            ("togliZipSvuotato", try NSRegularExpression(pattern: "\\.togliZipSvuotato\\s*\\("), ["Esecutore/SulPosto.swift"]),
+            ("sposta(daBackup:", try NSRegularExpression(pattern: "\\.sposta\\s*\\(\\s*daBackup:"), ["Esecutore/SulPosto.swift"]),
+            ("rimetti(da:", try NSRegularExpression(pattern: "\\.rimetti\\s*\\(\\s*da:"), ["Annullatore/AnnullaSulPosto.swift"]),
+            ("togliDoppioNome", try NSRegularExpression(pattern: "\\.togliDoppioNome\\s*\\("),
+             ["Esecutore/SulPosto.swift", "Annullatore/AnnullaSulPosto.swift"]),
+        ]
+        var usiPorte = [String: Int]()
+        var chiamateRinomina = 0
         func trova(_ re: NSRegularExpression, _ codice: String) -> Int {
             re.numberOfMatches(in: codice, range: NSRange(codice.startIndex..., in: codice))
         }
@@ -263,6 +279,18 @@ final class RecintoTests: XCTestCase {
                 let codice = riga.components(separatedBy: "//").first ?? ""
                 let (s, r, t) = (trova(scritture, codice), trova(rimozioni, codice), trova(togliNome, codice))
                 chiamateUnlinkat += trova(unlinkat, codice)
+                let rn = trova(rinomine, codice)
+                chiamateRinomina += rn
+                if !eRecinto {
+                    XCTAssertEqual(rn, 0, "\(relativo):\(i + 1) rinomina o collega fuori dal Recinto: \(riga)")
+                }
+                for porta in porte {
+                    let n = trova(porta.re, codice)
+                    guard n > 0 else { continue }
+                    usiPorte[porta.nome, default: 0] += n
+                    XCTAssertTrue(porta.file.contains(where: { relativo.hasSuffix($0) }),
+                                  "\(relativo):\(i + 1) usa \(porta.nome) fuori da \(porta.file.sorted()): \(riga)")
+                }
                 XCTAssertEqual(trova(programmi, codice), 0, "\(relativo):\(i + 1) lancia un programma: \(riga)")
                 if eRecinto {
                     usiRecinto.scritture += s
@@ -284,6 +312,15 @@ final class RecintoTests: XCTestCase {
         XCTAssertGreaterThan(controllati, 1000)
         // una sola chiamata che toglie un nome dal disco in tutto il motore (dentro togliNome)
         XCTAssertEqual(chiamateUnlinkat, 1)
+        // le chiamate che danno un nome nuovo: le tre strade della rinomina esclusiva e la rinomina del temporaneo
+        // appena scritto (sempre nella stessa cartella, sempre nel Recinto)
+        XCTAssertEqual(chiamateRinomina, 4)
+        // ogni porta è usata (la prova vede le chiamate) e il consenso nasce in un punto solo
+        XCTAssertEqual(usiPorte["ConsensoRegistrato("], 1)
+        XCTAssertEqual(usiPorte["togliZipSvuotato"], 1)
+        XCTAssertEqual(usiPorte["sposta(daBackup:"], 1)
+        XCTAssertEqual(usiPorte["rimetti(da:"], 1)
+        XCTAssertEqual(usiPorte["togliDoppioNome"], 2)
         // e il Recinto e la rimozione controllata le usano davvero (la prova vede quello che deve vedere)
         XCTAssertGreaterThan(usiRecinto.scritture, 0)
         XCTAssertGreaterThan(usiRecinto.togliNome, 0)

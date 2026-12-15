@@ -349,6 +349,12 @@ final class LavoroCopia {
     var problemi: [Problema] = []
     var modiViste: [Int: ModoVista] = [:]
     var indiceScritto = false
+    /// Copia nuova: nella verifica finale le copie dei file sciolti si confrontano con l'originale nel backup. Sul
+    /// posto l'originale È il file spostato (stesso file, nessuna copia): si confronta con l'impronta letta prima di
+    /// spostarlo, scritta nel registro.
+    var confrontaOriginali = true
+    /// Sul posto: quanto occupava il backup sul disco all'inizio (gli zip tolti e i file spostati non ci sono più).
+    var primaSuDisco: UInt64?
 
     init(piano: Piano, inventario: Inventario, recinto: Recinto, registro: Registro, opzioni: OpzioniEsecuzione,
          avanzamento: ((Avanzamento) -> Void)?) {

@@ -1,17 +1,19 @@
-# Riordino Backup — passi 1, 2, 3 e 5: l'analisi, l'anteprima, la copia nuova e l'annullamento
+# Riordino Backup — passi 1, 2, 3, 5 e 6: l'analisi, l'anteprima, la copia nuova, l'annullamento e il riordino sul posto
 
 Riordino Backup aiuterà a mettere in ordine un backup di **Google Takeout** o una copia di **iCloud Foto**.
 La spec è `analisi-sito/riordino-backup/SPEC-riordino-backup.md` (cartella del progetto). Qui ci sono il **passo 1**
 (il programma guarda la cartella e dice cosa c'è dentro), il **passo 2** (prepara il piano del riordino e lo mostra
 in anteprima) e il **passo 3** (esegue il piano in modalità «copia nuova»: scrive il risultato in una cartella
 nuova, con registro, ripresa e verifica) e il **passo 5** (annulla una copia nuova: toglie dalla destinazione solo
-quello che ci ha scritto il programma, controllando ogni file). Analisi e anteprima sono **solo lettura**. Anche la
-copia nuova e l'annullamento, per il backup, sono solo lettura: nessun file del backup viene mai scritto, spostato,
-rinominato o cancellato; si scrive e si toglie **solo dentro la destinazione**.
+quello che ci ha scritto il programma, controllando ogni file) e il **passo 6** (il riordino «sul posto»: dentro il
+backup, sullo stesso disco, spostando i file e svuotando gli zip, solo con la parola di consenso; e il suo
+annullamento). Analisi e anteprima sono **solo lettura**. Anche la copia nuova e il suo annullamento, per il backup,
+sono solo lettura: nessun file del backup viene mai scritto, spostato, rinominato o cancellato; si scrive e si toglie
+**solo dentro la destinazione**. Solo il riordino sul posto cambia il backup, e solo dopo la parola `RIORDINA`.
 
-I numeri dei passi in questo file: 1 analisi, 2 piano e anteprima, 3 copia nuova, 5 annullamento. Nell'ordine di
-lavoro della spec (§ 18) la copia nuova è il punto (4) e l'annullamento il (5); fra parentesi, più sotto, i numeri
-della spec.
+I numeri dei passi in questo file: 1 analisi, 2 piano e anteprima, 3 copia nuova, 5 annullamento, 6 sul posto.
+Nell'ordine di lavoro della spec (§ 18) la copia nuova è il punto (4), l'annullamento il (5) e il sul posto il (6);
+fra parentesi, più sotto, i numeri della spec.
 
 ## Passo 1: cosa fa l'analisi
 
@@ -330,6 +332,121 @@ rimaste, i file che il programma non ha scritto, gli avvisi.
 `--prova <N>` (solo per le prove, non è nell'aiuto) si ferma dopo N file tolti, a metà del successivo: il file è tolto
 ma la riga «tolto» non è ancora scritta, come se mancasse la corrente; esce con 6.
 
+## Passo 6: il riordino sul posto (modalità 2) e il suo annullamento
+
+`riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]` riordina **dentro
+il backup**, sullo stesso disco, senza fare una seconda copia (spec § 9.2-9.4, § 18 punto 6). È il passo più
+delicato: tocca i file dell'utente. Il codice è in `Sources/MotoreRiordino/Esecutore/SulPosto.swift` (con
+`RapportoSulPosto.swift`) e, per l'annullamento, in `Sources/MotoreRiordino/Annullatore/AnnullaSulPosto.swift`.
+Si scrive e si sposta ancora **solo attraverso il Recinto**, e si toglie **solo attraverso la RimozioneControllata**.
+
+**Dove va il risultato.** In una cartella nuova **figlia diretta della cartella del backup**, accanto agli zip
+(`<backup>/Riordinato`): così sta sullo stesso disco per costruzione e ogni file si sposta con una rinomina, senza
+copie. Il nome deve essere semplice e non cominciare con il punto; la cartella deve essere nuova o vuota (o contenere
+questo riordino, da riprendere). Si rifiuta (codice 1, nulla toccato): una destinazione fuori dal backup o più in
+profondità (per un altro disco o un'altra cartella c'è `riordino copia`), una cartella che è un altro disco montato
+lì dentro, un backup su un disco di rete, un backup in iCloud Drive o in una cartella sincronizzata
+(`~/Library/Mobile Documents/`, `~/Library/CloudStorage/`: lì i file possono essere solo online), una cartella con una
+copia nuova o con un riordino annullato, un altro risultato del programma dentro il backup (a meno che contenga solo
+`.riordino/`, cioè un riordino già annullato). [PROPOSTA] la cartella dentro il backup e il nome «Riordinato»
+nell'aiuto.
+
+**Consenso (§ 9.3).** Senza `--consenso` il comando è un'**anteprima**: stampa le avvertenze della spec (stai per
+lavorare sul backup; se si interrompe riprende; si può annullare; **gli zip svuotati e tolti non tornano zip**, tornano
+i loro file; un difetto del disco può rovinare i file che si stanno spostando, con la copia nuova no) e cosa farebbe:
+file da spostare, file da estrarre, gli zip nell'ordine in cui li svuoterebbe con il loro destino (da togliere o resta,
+con il motivo), lo spazio, e quanto spazio si libererebbe togliendo gli zip. Non tocca nulla: non nasce nemmeno la
+cartella del risultato. Al terminale, dopo l'anteprima, chiede di scrivere la parola `RIORDINA` (invio per uscire senza
+toccare nulla). Con `--consenso RIORDINA` lavora; con un'altra parola esce con 1 senza toccare nulla. Il consenso vale
+per **un giro** (un lancio del comando): si scrive nel registro (riga `consenso`, portata sul disco) subito dopo
+«inizio» e **prima di ogni mossa**; una ripresa chiede di nuovo la parola. Il permesso di togliere uno zip
+(`ConsensoRegistrato`) nasce solo dal Registro, dopo quella riga: senza, la RimozioneControllata non toglie.
+
+**I file sciolti** (Takeout già estratto) si **spostano**: prima si legge la SHA-256 e la si scrive nell'«intento»,
+poi una **rinomina esclusiva** (`Recinto.sposta`: `renameatx_np` con `RENAME_EXCL` sul Mac, collegamento fisico e via il
+nome vecchio, oppure controllo e rinomina dove le altre due non ci sono), mai sopra un altro file, mai copia e cancella;
+dopo si controlla che al nome nuovo ci sia lo stesso file (stesso disco e numero, dimensione e data). Una rinomina non
+tocca i dati: è lo stesso file. I doppioni sciolti restano dove sono (un file sciolto non si cancella mai) e le
+cartelle vecchie rimaste vuote restano [PROPOSTA entrambe].
+
+**Gli zip** si svuotano **uno alla volta**: ogni file si estrae come nella copia nuova (temporaneo, CRC dello zip,
+SHA-256, rinomina esclusiva, rilettura). Quando tutto lo zip è fatto, lo zip si toglie (spec D3: davvero, non nel
+Cestino) **solo** con il consenso registrato e **solo se**: l'elenco dello zip riletto adesso è esattamente quello del
+piano; **ogni** sua voce ha un destino consapevole e controllato: estratta e verificata (anche i file di dati e
+quelli «lasciati com'è», che si estraggono come gli altri), oppure doppione (D4: tenuto una volta) con il file tenuto
+nel risultato, verificato e uguale; ogni file estratto, **riletto adesso** nel risultato, ha l'impronta del registro.
+Righe `togli` (sul disco prima) → `tolto`. Se un controllo non torna lo zip **resta**, con il motivo (riga
+`tenuto`), e il comando esce con 7. Restano sempre: gli zip incompleti o illeggibili, quelli con file che non si
+possono leggere, e gli zip che non hanno il nome di una parte di Takeout (per esempio uno zip dell'utente dentro Drive:
+il contenuto si estrae, ma lo zip è un suo documento) [PROPOSTA]. Sull'archivio finto: 71 file estratti, tolti 3 zip
+(52,8 KB), resta la parte 005, troncata.
+
+**Lo spazio (§ 9.4)** non è quello di tutto il backup: è il massimo che si occupa **in più** durante il lavoro (il
+picco: i file estratti di uno zip prima che lo zip si tolga, più quelli degli zip che restano), più il 10 % e il
+margine di lavoro (2 GB). Se non basta, il comando si ferma **prima di cominciare** (codice 5, nulla toccato) e lo dice
+anche l'anteprima. Durante il lavoro, prima di ogni zip, si ricontrolla lo spazio libero (codice 5, si riprende
+rilanciando).
+
+**L'ordine degli zip** è scelto per liberare spazio presto (`OrdineZip`): è il problema dei compiti che chiedono
+spazio e poi lo restituiscono. Prima gli zip che liberano almeno quanto occupano estraendoli, dal più piccolo; poi gli
+altri, da quello che libera di più; per ultimi quelli che restano (non liberano nulla), dal più piccolo. Un doppione
+rimanda la rimozione del suo zip finché non è svuotato lo zip che contiene il file tenuto, e il calcolo del picco ne
+tiene conto. A parità decide il nome, così lo stesso backup dà sempre lo stesso ordine (archivio finto: 004, 001, 002,
+005; picco 38,2 KB).
+
+**Ripresa.** Il piano si salva in `.riordino/piano.json` e la ripresa riparte dal registro, non da un piano nuovo (il
+backup è già cambiato). Interruzioni provate: a metà di un file, dopo il nome finale, a metà di uno spostamento con
+collegamento (lo stesso file con due nomi: si toglie il nome vecchio solo se è lo stesso file), prima di togliere uno
+zip, dopo averlo tolto e prima della riga `tolto`. `--prova <N>` (solo prove) si ferma dopo N file, esce con 6.
+
+**Il backup non si riconosce due volte.** Il risultato ha `.riordino/esecuzione.json`: l'Inventario salta le cartelle
+così (le elenca in `risultati`) e l'analisi lo dice con un avviso (`risultato-del-programma`): «non le conto nel
+backup, così niente viene riordinato due volte». Dopo il riordino dell'archivio finto, `analizza` vede solo lo zip 005.
+
+### L'annullamento sul posto
+
+`riordino annulla --destinazione <backup>/Riordinato [--si]` riconosce il riordino sul posto dal registro e
+**rimette i file nel backup, senza mai cancellarli**. In ogni dubbio il file resta dov'è e va «da controllare».
+Senza `--si` è un'anteprima: non tocca nulla.
+
+1. Le viste e `Viste.html` si tolgono come nella copia nuova, ma una vista solo se il file vero che mostra è ancora
+   nel risultato, uguale.
+2. I **doppioni** degli zip tolti (nel risultato c'era una copia sola) si **rifanno** nel backup, copiando il file
+   tenuto (dal risultato, o dal backup se un giro di prima l'ha già rimesso lì). Sono copie: prima si controlla lo
+   spazio; se non basta restano «da controllare» (il contenuto è nel file tenuto, non è perso), il resto va avanti e,
+   liberato spazio, rilanciando si rifanno.
+3. I **file**, dal più recente, tornano con una **rinomina esclusiva** (`Recinto.rimetti`), solo se riletti adesso
+   hanno l'impronta del registro. Righe `rimetti` → `rimesso`.
+   - Un file sciolto spostato torna **al suo posto di prima**, con lo stesso nome: è lo stesso file (stesso numero).
+   - Un file estratto da uno zip **ancora nel backup** è una copia: si toglie come nella copia nuova (l'originale è
+     nello zip).
+   - Un file estratto da uno zip **già tolto** non si toglie mai: torna in `Takeout ripristinato/<nome dello zip
+     senza .zip>/<percorso che aveva nello zip>`. **Gli zip non tornano zip** (§ 9.3): tornano i loro file, identici,
+     come cartelle. I nomi tornano in forma composta (NFC) e, se due nomi nella stessa cartella si confondono per
+     maiuscole e minuscole (`Relazione.pdf` e `relazione.PDF`, lo stesso file su un Mac), il secondo prende « (2)».
+     La cartella si sceglie libera al primo annullamento («Takeout ripristinato», o con un numero) e si scrive nella
+     riga `annulla`: i giri dopo usano la stessa. [PROPOSTA] il nome.
+4. I temporanei e le cartelle del risultato rimaste vuote. Restano la cartella del risultato e `.riordino/`.
+
+Sull'archivio finto: 68 file rimessi, 3 doppioni rifatti, 4 copie tolte (i 3 file dello zip 005, ancora nel backup,
+e `Viste.html`); in `Takeout ripristinato` tornano tutti i 71 file dei tre zip tolti, con le stesse SHA-256. Un backup
+di file sciolti torna **identico** (stessi percorsi, date e numeri di file). Un annullamento interrotto si riprende.
+Dopo l'annullamento il backup si può analizzare e riordinare di nuovo (in un'altra cartella).
+
+Le prove (`SulPostoTests.swift`, tutte su **copie** dell'archivio finto in cartelle temporanee): senza consenso
+nulla cambia e la cartella non nasce; con il consenso il risultato è uguale a quello della copia nuova, il registro ha
+il consenso prima di ogni mossa e ogni zip ha `togli` prima di `tolto`; i file sciolti spostati (stesso numero di file)
+e annullati (backup identico); un file cambiato dopo il riordino resta; uno zip con un file guastato resta (codice 7);
+un file cambiato nel risultato prima di togliere lo zip tiene lo zip; interruzioni e ripresa (sette punti, anche a
+metà di uno zip e fra la rimozione di uno zip e la sua riga); lo spostamento interrotto fra i due nomi; annullamento
+con gli zip ancora nel backup (backup identico) e dopo averli tolti (nessun file perso); annullamento interrotto e
+ripreso; spazio che non basta per i doppioni e poi basta; spazio che non basta prima di cominciare; l'ordine degli
+zip; le destinazioni rifiutate; il Recinto sul posto; uno zip che si toglie solo con consenso e controlli. La prova di
+guardia (`testSoloIlRecintoScrive`) controlla anche che le chiamate che danno un nome nuovo a un file (`renameat`,
+`renameatx_np`, `linkat`) stiano solo nel Recinto, che `ConsensoRegistrato` nasca solo nel Registro, che
+`togliZipSvuotato` e `sposta(daBackup:)` si chiamino solo dal riordino sul posto e `rimetti(da:)` solo
+dall'annullamento sul posto, e che `unlinkat` resti una chiamata sola.
+
 ## Codici di uscita
 
 | Codice | `analizza` | `anteprima` | `copia` | `annulla` |
@@ -342,6 +459,18 @@ ma la riga «tolto» non è ancora scritta, come se mancasse la corrente; esce c
 | 5 | — | lo spazio libero sulla destinazione non basta (se vale anche 1, vince 1) | spazio che non basta prima di cominciare (non si scrive niente), oppure disco pieno durante il lavoro (si riprende rilanciando) | — |
 | 6 | — | — | fermata di prova (`--prova`) | fermata di prova (`--prova`) |
 | 7 | — | — | finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto) | finito, ma alcuni file scritti dal programma restano (cambiati dopo la copia, originale sparito o cambiato nel backup, collegamento al loro posto): elenco con il motivo; senza `--si`: resterebbero |
+
+Il riordino sul posto e il suo annullamento:
+
+| Codice | `sulposto` | `annulla` di un riordino sul posto |
+|---|---|---|
+| 0 | senza `--consenso`: anteprima pronta (nulla toccato); con `RIORDINA`: finito, verificato, tolti gli zip che si potevano togliere (anche rilanciato su un riordino finito) | con `--si`: ogni file è tornato nel backup (gli zip tolti come cartelle); senza: tutto si potrebbe rimettere |
+| 1 | errore, parola di consenso sbagliata, destinazione che non va (non è figlia diretta del backup, è un altro disco, nome non semplice, non vuota, copia nuova o riordino annullato), backup su un disco di rete o in iCloud Drive, spazio libero che non si sa leggere, un altro risultato del programma nel backup; nulla toccato | come per la copia nuova (con `--backup` diverso dalla cartella che contiene il risultato: rifiutato) |
+| 2, 3 | come `analizza` | — |
+| 4 | copia di iCloud Foto (riordino al passo 8) | — |
+| 5 | lo spazio per il picco più il margine non c'è: detto **prima** di cominciare (nulla toccato); oppure disco pieno durante il lavoro (si riprende) | — |
+| 6 | fermata di prova (`--prova`) | fermata di prova (`--prova`) |
+| 7 | finito, ma qualche file è da controllare o qualche zip resta perché un controllo non è tornato (nessun file perso) | qualche file non è tornato nel backup (cambiato dopo il riordino, posto già occupato, spazio per i doppioni): resta nel risultato, da controllare |
 
 ## Come si prova
 
@@ -365,6 +494,13 @@ swift run riordino copia /tmp/archivio-finto/takeout --destinazione /tmp/ripresa
 swift run riordino annulla --destinazione /tmp/risultato         # anteprima: cosa toglierei, non tocca nulla
 swift run riordino annulla --destinazione /tmp/risultato --si    # toglie: resta solo /tmp/risultato/.riordino
 cat /tmp/risultato/.riordino/annullamento.txt
+# riordino sul posto: SEMPRE su una copia dell'archivio finto (cambia il backup)
+cp -R /tmp/archivio-finto/takeout /tmp/sulposto
+swift run riordino sulposto /tmp/sulposto --destinazione /tmp/sulposto/Riordinato          # avvertenze e anteprima
+swift run riordino sulposto /tmp/sulposto --destinazione /tmp/sulposto/Riordinato --consenso RIORDINA
+ls /tmp/sulposto                                    # Riordinato e lo zip 005 (incompleto: resta)
+swift run riordino annulla --destinazione /tmp/sulposto/Riordinato --si                     # i file tornano
+ls "/tmp/sulposto/Takeout ripristinato"             # i file degli zip tolti, come cartelle
 ```
 
 Su Linux senza Swift installato: `docker run --rm -v "$PWD":/w -w /w swift:6.0 swift test`.
@@ -377,7 +513,12 @@ un byte (nemmeno in `.riordino/`), `--si` che lascia solo `.riordino/`, il regis
 che restano (codice 7), un annullamento interrotto (`--prova`, codice 6) e ripreso, l'annullamento di una copia
 interrotta, i rifiuti e il backup identico. Il lavoro `prove-mac` (macOS, a mano da «Run workflow» con `mac`
 spuntato) compila ed esegue le prove anche sul Mac, dove ci sono `RENAME_EXCL`, `F_FULLFSYNC` e i cloni, e dal
-comando una copia con i cloni seguita da anteprima e annullamento (cloni tolti, backup identico).
+comando una copia con i cloni seguita da anteprima e annullamento (cloni tolti, backup identico). Per il riordino sul
+posto, sempre su copie dell'archivio finto in `/tmp`: anteprima che non cambia nulla e non crea la cartella, i rifiuti
+(parola sbagliata, destinazione fuori dal backup o non figlia), riordino fermato con `--prova` e ripreso, il registro
+(consenso prima di ogni mossa, `togli` prima di `tolto`), l'analisi dopo, l'annullamento (anteprima che non cambia
+nulla, poi ogni file degli zip tolti identico in `Takeout ripristinato`), i file sciolti spostati con lo stesso numero
+di file e tornati identici, e l'archivio finto originale intatto; sul Mac lo stesso con `RENAME_EXCL`.
 
 Le prove della copia (`EsecutoreTests.swift`, `RecintoTests.swift`): tutti i file copiati e verificati con la SHA-256
 dell'originale e le date di modifica; il backup identico byte per byte; i conti che tornano; il registro ben fatto;
@@ -422,11 +563,13 @@ Sources/MotoreRiordino/
   Impronte/                    SHA-256 scritta da zero (su Linux non c'è CryptoKit)
   Pianificatore/               il piano (Piano.swift), le regole (Regole.swift), la destinazione
                                (Destinazione.swift), il Pianificatore e l'anteprima in parole
-  Esecutore/                   la copia nuova: Recinto (l'unico che scrive), RimozioneControllata (l'unica che
-                               toglie), Registro, Esecutore, Verificatore, IndiceViste (Viste.html),
-                               RapportoCopia (rapporto in JSON e parole)
-  Annullatore/                 l'annullamento: Annullatore e RapportoAnnullamento (rapporto in JSON e parole)
-Sources/riordino/              il comando `riordino` (analizza, anteprima, copia, annulla)
+  Esecutore/                   la copia nuova: Recinto (l'unico che scrive e sposta), RimozioneControllata
+                               (l'unica che toglie), Registro, Esecutore, Verificatore, IndiceViste (Viste.html),
+                               RapportoCopia (rapporto in JSON e parole); il riordino sul posto: SulPosto
+                               (con OrdineZip) e RapportoSulPosto
+  Annullatore/                 l'annullamento: Annullatore, AnnullaSulPosto (annullamento del riordino sul posto)
+                               e RapportoAnnullamento (rapporto in JSON e parole)
+Sources/riordino/              il comando `riordino` (analizza, anteprima, copia, sulposto, annulla)
 Tests/MotoreRiordinoTests/     prove (XCTest)
 prove/crea-archivio-finto.py   l'archivio finto (solo libreria standard di Python)
 ```
@@ -439,9 +582,10 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
 1. Della copia nuova mancano ancora: `RAPPORTO.html` nella radice del risultato e l'accettazione dell'utente (§ 12),
    i pulsanti «Riprova questi» e «Pausa» dell'interfaccia (§ 10). I file sciolti si copiano sempre, anche quando il backup è già estratto sullo stesso volume APFS e
    si potrebbero clonare (`spazio.necessarioConCloni` del piano lo prevede): da fare con le prove su un Mac vero.
-2. Modalità 2, spostamento sul posto con consenso (6), con il suo annullamento (rimettere i file al loro posto nel
-   backup: è un'altra cosa rispetto al passo 5, che annulla solo la copia nuova). Il pulsante «Annulla» e la sua
-   conferma nell'interfaccia.
+2. Del riordino sul posto (6) mancano: le schermate (le avvertenze, la parola da scrivere, il pulsante «Annulla» e
+   la sua conferma), il riordino sul posto di una cartella in iCloud Drive (oggi rifiutato) e le prove su dischi
+   veri (vedi sotto). I doppioni sciolti e le cartelle vecchie vuote restano nel backup: toglierli sarebbe un passo
+   in più, con il suo consenso.
 3. Posta (7): `indice.csv`, allegati, messaggi illeggibili.
 4. iCloud (8): il piano per le copie di iCloud Foto (date dai CSV, album, ricordi).
 5. Distribuzione sul Mac e pagina sul sito (9). Ora **non** c'è nessuna pagina e nessun nodo della mappa.
@@ -502,3 +646,22 @@ Per il passo 5:
   domina; la lettura del registro è misurata solo su Linux, vedi sopra).
 - Che succede se una parte di Takeout nel backup si rovina dopo la copia (zip che non si legge più): le copie che
   venivano da lì restano «da controllare» (provato solo con originali tolti o cambiati, non con zip rovinati).
+
+Per il passo 6:
+
+- [PROPOSTA] da confermare con Davide: il risultato in una cartella **dentro** il backup, figlia diretta
+  (`<backup>/Riordinato`); il consenso chiesto a **ogni** lancio, anche per riprendere; gli zip che non hanno il nome
+  di una parte di Takeout restano (il contenuto si estrae); i doppioni sciolti e le cartelle vecchie vuote restano;
+  la cartella `Takeout ripristinato` per i file degli zip tolti, con i nomi in forma composta e « (2)» per i nomi che
+  si confondono per maiuscole e minuscole; al terminale, la domanda della parola dopo l'anteprima.
+- La rinomina esclusiva fra due cartelle (`renameatx_np` con `RENAME_EXCL`) è provata solo sul disco del Mac di
+  GitHub (APFS), non su un disco esterno. Su exFAT e FAT non ci sono i collegamenti fisici: lì si usa «controllo e
+  rinomina», che fra il controllo e la rinomina lascia una finestra piccolissima; da provare su un disco vero.
+- Il riconoscimento dei dischi di rete (`volumeIsLocal`) e di iCloud Drive (`~/Library/Mobile Documents/`,
+  `~/Library/CloudStorage/`) su un Mac vero, anche con i file «solo online» e con l'ottimizzazione dello spazio del Mac.
+- Lo spostamento di una cartella con decine di migliaia di file: tempo, e cosa fanno Foto, Spotlight, Time Machine o
+  un antivirus che aprono i file mentre si spostano.
+- Il disco pieno durante lo svuotamento di uno zip è gestito (fermata, codice 5, ripresa) ma provato solo con lo
+  spazio che non basta prima di cominciare e con lo spazio per i doppioni nell'annullamento.
+- La «destinazione su un altro disco» è provata solo a mano su Linux (un disco temporaneo montato dentro il backup),
+  non nelle prove automatiche.

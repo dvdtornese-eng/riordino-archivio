@@ -5,6 +5,8 @@
 //                      [--schema anno|anno-mese|anno-mese-giorno] [--fuso <fuso orario>] [--nomi-compatibili]
 //   riordino copia <cartella> --destinazione <cartella> [--json]
 //                  [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
+//   riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
+//                     [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
 //   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json] [--prova <N>]
 //
 // «analizza» stampa la scheda «Cosa c'è nel tuo backup»; «anteprima» stampa il piano del riordino
@@ -20,34 +22,50 @@
 // --si toglie davvero, un file alla volta, solo se è ancora quello scritto e se l'originale è ancora nel backup,
 // uguale. Il backup si legge soltanto; --backup serve se nel frattempo è stato spostato. Rilanciato, riprende.
 // Con --prova <N> si ferma dopo N file tolti (esce con 6), come se mancasse la corrente.
+// «sulposto» riordina DENTRO il backup (spec § 9.2-9.4, passo 6): il risultato va in una cartella figlia diretta
+// della cartella del backup, sullo stesso disco. I file sciolti si spostano (rinomina esclusiva, mai copia e
+// cancella), gli zip si svuotano uno alla volta (ogni file scritto e verificato) e uno zip si toglie solo se tutto
+// il suo contenuto è nel risultato e riletto, e solo con la parola di consenso registrata. Senza --consenso è
+// un'anteprima con le avvertenze e non tocca nulla (al terminale chiede la parola); con una parola diversa da
+// RIORDINA non tocca nulla ed esce con 1. «annulla» sulla stessa destinazione rimette nel backup i file spostati
+// e quelli degli zip tolti (in «Takeout ripristinato», come cartelle: gli zip tolti non tornano zip).
 //
 // Codici di uscita (gli stessi per tutti i comandi, dove hanno senso):
-//   0  tutto bene: backup riconosciuto (analizza); piano pronto (anteprima); copia finita e verificata (copia)
+//   0  tutto bene: backup riconosciuto (analizza); piano pronto (anteprima); copia finita e verificata (copia);
+//      sulposto: anteprima pronta (senza --consenso) o riordino finito, verificato, zip togliibili tolti
 //   1  errore: cartella che non esiste, comando sbagliato; per anteprima e copia anche destinazione che non
 //      si può usare (è un file, è dentro il backup, contiene il backup, è in sola lettura, non è vuota,
 //      contiene una copia di un altro piano o una copia annullata, un'altra copia ci sta lavorando) o conti che
 //      non tornano. Il piano, se c'è, viene stampato lo stesso. Per annulla: nella cartella non c'è una copia del
 //      programma, il registro non si legge, una copia ci sta lavorando adesso, errore durante il lavoro.
+//      Per sulposto: parola di consenso sbagliata, destinazione che non è una cartella figlia del backup o è su
+//      un altro disco (lì si usa copia), su un disco di rete o di iCloud, non vuota, con il risultato di un altro
+//      riordino; spazio libero che non si sa leggere; un altro risultato del programma dentro il backup.
 //   2  cartella mista Google + Apple (rifiutata)
 //   3  cartella vuota o backup non riconosciuto
-//   4  anteprima e copia: copia di iCloud Foto, riconosciuta ma non ancora riordinabile (passo 8 della spec)
+//   4  anteprima, copia e sulposto: copia di iCloud Foto, riconosciuta ma non ancora riordinabile (passo 8)
 //   5  anteprima e copia: lo spazio libero sulla destinazione non basta (1 vince su 5); per copia anche
-//      disco pieno durante il lavoro (si riprende rilanciando)
-//   6  copia e annulla: fermata di prova (--prova), come se mancasse la corrente; si riprende rilanciando
-//   7  copia: finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto). annulla: alcuni
-//      file scritti dal programma restano (cambiati dopo la copia, o il loro originale non è più nel backup);
-//      senza --si: resterebbero. 0 per annulla: tutto tolto (o, senza --si, tutto si potrebbe togliere)
+//      disco pieno durante il lavoro (si riprende rilanciando). sulposto: lo spazio per svuotare lo zip più
+//      grande (più il margine) non c'è, detto PRIMA di cominciare; o disco pieno durante il lavoro
+//   6  copia, sulposto e annulla: fermata di prova (--prova), come se mancasse la corrente; si riprende rilanciando
+//   7  copia: finita, ma alcuni file sono da controllare (elenco con il motivo nel rapporto). sulposto: finito,
+//      ma qualche file è da controllare o qualche zip resta (non torna con il piano, un suo file non si è
+//      verificato); nessun file è perso. annulla: alcuni file scritti dal programma restano (cambiati dopo la
+//      copia, o il loro originale non è più nel backup); sul posto: qualche file non è tornato nel backup e
+//      resta nel risultato, da controllare. Senza --si: resterebbero. 0 per annulla: tutto fatto (o, senza --si,
+//      tutto si potrebbe fare)
 
 import Foundation
 import MotoreRiordino
 
 let aiuto = """
-Riordino Backup — analisi, anteprima e copia nuova.
+Riordino Backup — analisi, anteprima, copia nuova e riordino sul posto.
 
 Uso:
   riordino analizza <cartella> [--json]
   riordino anteprima <cartella> [--destinazione <cartella>] [--json]
   riordino copia <cartella> --destinazione <cartella> [--json]
+  riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json]
 
   <cartella>        la cartella con il backup (zip di Google Takeout o copia di iCloud Foto)
@@ -56,7 +74,7 @@ Uso:
                     vuota; può anche non esistere ancora). Con copia ci scrivo il risultato:
                     deve essere vuota, o non esistere ancora, o contenere la copia da riprendere
 
-Opzioni dell'anteprima e della copia:
+Opzioni dell'anteprima, della copia e del riordino sul posto:
   --schema anno | anno-mese | anno-mese-giorno
                     come dividere le foto per data (predefinito: anno-mese)
   --fuso <nome>     fuso orario delle date, per esempio Europe/Rome (predefinito: quello del computer)
@@ -74,12 +92,23 @@ tolgo davvero, uno alla volta, solo se sono ancora quelli scritti e se l'origina
 backup, uguale; i file che non ha scritto il programma restano. Il registro e i rapporti restano
 in <destinazione>/.riordino/. Se il backup è stato spostato: --backup <cartella>.
 
-Codici di uscita: 0 tutto bene, 1 errore, 2 cartella mista Google + Apple, 3 cartella vuota o non
-riconosciuta, 4 iCloud Foto non ancora riordinabile, 5 spazio insufficiente sulla destinazione,
-6 fermata per prova, 7 copia finita con file da controllare / annullamento con file rimasti.
+Riordino sul posto (lavora DENTRO il backup, sullo stesso disco, senza fare una seconda copia):
+il risultato va in una cartella nuova dentro la cartella del backup, per esempio
+<cartella>/Riordinato. I file sciolti si spostano; gli zip si svuotano uno alla volta e ogni file
+si verifica. Uno zip svuotato e verificato si toglie (definitivo) solo con il consenso: senza
+--consenso RIORDINA mostro le avvertenze e cosa farei, e non tocco nulla (al terminale chiedo di
+scrivere la parola). Serve lo spazio per lo zip più grande, non per tutto il backup: se non c'è,
+lo dico prima di cominciare. Per un disco diverso da quello del backup si usa copia.
+«riordino annulla --destinazione <cartella>/Riordinato --si» rimette i file nel backup: gli zip
+tolti non tornano zip, i loro file tornano identici in <cartella>/Takeout ripristinato.
 
-Nel backup non viene mai scritto, spostato o cancellato nulla; analizza, anteprima e annulla
-senza --si non scrivono nemmeno nella destinazione.
+Codici di uscita: 0 tutto bene, 1 errore (anche parola di consenso sbagliata), 2 cartella mista
+Google + Apple, 3 cartella vuota o non riconosciuta, 4 iCloud Foto non ancora riordinabile,
+5 spazio insufficiente, 6 fermata per prova, 7 finito con file da controllare (o, sul posto, con
+qualche zip che resta) / annullamento con file rimasti.
+
+analizza, anteprima, copia e sulposto senza --consenso non scrivono, spostano o cancellano nulla
+nel backup; analizza, anteprima e annulla senza --si non scrivono nemmeno nella destinazione.
 """
 
 func esci(_ messaggio: String, codice: Int32) -> Never {
@@ -121,7 +150,7 @@ if argomenti.isEmpty || argomenti.contains("-h") || argomenti.contains("--help")
     exit(argomenti.isEmpty ? 1 : 0)
 }
 let comando = argomenti.removeFirst()
-guard ["analizza", "anteprima", "copia", "annulla"].contains(comando) else {
+guard ["analizza", "anteprima", "copia", "sulposto", "annulla"].contains(comando) else {
     esci("Comando sconosciuto. Scrivi «riordino --help» per l'aiuto.", codice: 1)
 }
 let inJSON = argomenti.contains("--json")
@@ -204,8 +233,10 @@ if argomenti.contains("--nomi-compatibili") {
     opzioni.nomiCompatibili = true
     argomenti.removeAll { $0 == "--nomi-compatibili" }
 }
-// solo per le prove: ferma la copia dopo N file, come se mancasse la corrente
-let prova = comando == "copia" ? valore(di: "--prova", in: &argomenti) : nil
+// la parola di consenso del riordino sul posto (spec § 9.3): senza, è un'anteprima
+let consensoIndicato = comando == "sulposto" ? valore(di: "--consenso", in: &argomenti) : nil
+// solo per le prove: ferma la copia (o il riordino sul posto) dopo N file, come se mancasse la corrente
+let prova = comando == "copia" || comando == "sulposto" ? valore(di: "--prova", in: &argomenti) : nil
 guard argomenti.count == 1, !argomenti[0].hasPrefix("--") else {
     esci("Indica una sola cartella. Esempio: riordino \(comando) ~/Downloads/Takeout --destinazione /Volumes/Disco/Riordino",
          codice: 1)
@@ -220,6 +251,69 @@ if comando == "anteprima" {
     }
     if inJSON { scriviJSON(piano) } else { print(Anteprima.testo(piano), terminator: "") }
     exit(Pianificatore.codiceDiUscita(piano))
+}
+
+// avanzamento su stderr, al massimo una riga al secondo
+var ultimaRiga = Date.distantPast
+func mostra(_ a: Avanzamento) {
+    let adesso = Date()
+    guard adesso.timeIntervalSince(ultimaRiga) >= 1 || a.fileFatti == a.fileTotali else { return }
+    ultimaRiga = adesso
+    let riga = "  \(Testo.numero(a.fileFatti)) / \(Testo.numero(a.fileTotali)) file, "
+        + "\(Testo.byte(a.byteFatti)) / \(Testo.byte(a.byteTotali))\n"
+    FileHandle.standardError.write(Data(riga.utf8))
+}
+
+// MARK: - sul posto
+
+if comando == "sulposto" {
+    guard let destinazione = opzioni.destinazione else {
+        esci("Per il riordino sul posto serve la cartella del risultato, dentro il backup: "
+             + "--destinazione <cartella del backup>/Riordinato", codice: 1)
+    }
+    // ripresa: le opzioni non indicate sono quelle registrate la prima volta (il piano è quello salvato)
+    if let iniziata = Esecutore.esecuzioneIniziata(destinazione: destinazione), iniziata.modalita == SulPosto.modalita {
+        if schemaIndicato == nil { opzioni.schemaFoto = iniziata.opzioni.schemaFoto }
+        if fusoIndicato == nil, let f = TimeZone(identifier: iniziata.opzioni.fusoOrario) { opzioni.fusoOrario = f }
+        if opzioni.nomiCompatibili == nil { opzioni.nomiCompatibili = iniziata.opzioni.nomiCompatibili }
+        opzioni.regoleContesto = iniziata.opzioni.regoleContesto
+        if (LetturaRegistro.leggi(destinazione: destinazione)?.annullamenti ?? 0) == 0 {
+            FileHandle.standardError.write(Data("Riprendo il riordino sul posto cominciato il \(iniziata.inizio) (UTC).\n".utf8))
+        }
+    }
+    var sulPosto = OpzioniSulPosto(piano: opzioni)
+    sulPosto.consenso = consensoIndicato
+    if let p = prova {
+        guard let n = Int(p), n >= 0 else { esci("Dopo --prova serve un numero di file (0 o più).", codice: 1) }
+        sulPosto.interruzione = Interruzione(dopoFile: n, punto: .aMetaFile)
+    }
+    func lancia(_ o: OpzioniSulPosto) -> RapportoSulPosto {
+        do {
+            return try SulPosto.riordina(cartella: percorso(argomenti[0]), opzioni: o, avanzamento: mostra)
+        } catch is InterruzioneSimulata {
+            esci("Fermata di prova dopo \(prova ?? "?") file, come se mancasse la corrente. Rilancia lo stesso comando "
+                 + "senza --prova: il riordino riprende da dove era rimasto.", codice: 6)
+        } catch {
+            esci("Il riordino si è fermato per un errore: \(error). Rilancia lo stesso comando per riprendere.", codice: 1)
+        }
+    }
+    var r = lancia(sulPosto)
+    // al terminale, senza --consenso: le avvertenze e l'anteprima, poi la domanda (spec § 9.3)
+    if consensoIndicato == nil, !inJSON, isatty(0) == 1, isatty(1) == 1, r.stato == .anteprima, r.codice == 0 {
+        print(TestoSulPosto.testo(r))
+        print("Per cominciare scrivi \(Registro.parolaConsenso) e premi invio (solo invio per uscire senza toccare nulla): ",
+              terminator: "")
+        fflush(stdout)
+        let risposta = readLine()?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard risposta == Registro.parolaConsenso else {
+            print(risposta.isEmpty ? "Non ho toccato nulla." : "La parola non è \(Registro.parolaConsenso): non ho toccato nulla.")
+            exit(risposta.isEmpty ? 0 : 1)
+        }
+        sulPosto.consenso = risposta
+        r = lancia(sulPosto)
+    }
+    if inJSON { scriviJSON(r) } else { print(TestoSulPosto.testo(r), terminator: "") }
+    exit(r.codice)
 }
 
 // MARK: - copia
@@ -241,17 +335,6 @@ var esecuzione = OpzioniEsecuzione(piano: opzioni)
 if let p = prova {
     guard let n = Int(p), n >= 0 else { esci("Dopo --prova serve un numero di file (0 o più).", codice: 1) }
     esecuzione.interruzione = Interruzione(dopoFile: n, punto: .aMetaFile)
-}
-
-// avanzamento su stderr, al massimo una riga al secondo
-var ultimaRiga = Date.distantPast
-func mostra(_ a: Avanzamento) {
-    let adesso = Date()
-    guard adesso.timeIntervalSince(ultimaRiga) >= 1 || a.fileFatti == a.fileTotali else { return }
-    ultimaRiga = adesso
-    let riga = "  \(Testo.numero(a.fileFatti)) / \(Testo.numero(a.fileTotali)) file, "
-        + "\(Testo.byte(a.byteFatti)) / \(Testo.byte(a.byteTotali))\n"
-    FileHandle.standardError.write(Data(riga.utf8))
 }
 
 let rapporto: RapportoCopia

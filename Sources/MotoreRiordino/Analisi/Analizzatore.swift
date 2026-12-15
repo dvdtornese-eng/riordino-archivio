@@ -639,6 +639,12 @@ struct Lavoro {
                      "\(Testo.conta(letturaFallita.count, "file non si legge", "file non si leggono")) (dati rovinati o zip incompleto).",
                      letturaFallita)
         }
+        if !inventario.risultati.isEmpty {
+            aggiungi(.info, "risultato-del-programma", inventario.risultati.count,
+                     "\(Testo.conta(inventario.risultati.count, "cartella è", "cartelle sono")) il risultato di un riordino già "
+                     + "fatto da questo programma (dentro c'è .riordino/): non le conto nel backup, così niente viene "
+                     + "riordinato due volte.", inventario.risultati)
+        }
         if !inventario.segnapostoICloud.isEmpty {
             aggiungi(.avviso, "solo-online", inventario.segnapostoICloud.count,
                      "\(Testo.conta(inventario.segnapostoICloud.count, "file è", "file sono")) solo su iCloud Drive e non sul disco: "

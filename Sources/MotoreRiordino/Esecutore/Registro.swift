@@ -23,6 +23,20 @@
 // «togli» si porta sul disco PRIMA di togliere il file; «tolto» insieme alla riga dopo (se manca, alla ripresa si
 // guarda il disco: il file non c'è più = tolto).
 //
+// RIORDINO SUL POSTO (passo 6, SulPosto.swift): stesse righe, più
+//   {"esecuzione":"…","fase":"consenso","giro":"…","parola":"RIORDINA","t":"…"}  il consenso di questo giro (sul disco
+//                                                                                 PRIMA di toccare qualunque file)
+//   {"a":"Foto/…","azione":"sposta","da":"Takeout/…","dim":…,"fase":"intento","n":7,"sha256":"…","t":"…"}
+//                                                                                 un file sciolto spostato (rinomina)
+//   {"azione":"zip","da":"takeout-…-001.zip","dim":…,"fase":"togli","t":"…"}       uno zip svuotato e verificato che si
+//   {"azione":"zip","da":"takeout-…-001.zip","fase":"tolto","t":"…"}               toglie (o «tenuto», con il motivo)
+// e, per annullarlo (AnnullaSulPosto.swift):
+//   {"a":"Takeout ripristinato","esecuzione":"…","fase":"annulla","t":"…"}       con la cartella dove tornano i file
+//                                                                                 degli zip tolti
+//   {"a":"Takeout/…/IMG.JPG","fase":"rimetti","n":7,"t":"…"} → {"fase":"rimesso","n":7,…}   un file che torna nel backup
+//   {"a":"Takeout ripristinato/…","fase":"ricrea","n":28,"parte":"…","sha256":"…"} → «ricreato»   un doppione rifatto
+// `a` delle righe «rimetti» e «ricrea» è un percorso NEL BACKUP (non nel risultato).
+//
 // Portare sul disco: la riga «intento» subito (F_FULLFSYNC sul Mac), «fatto» insieme a «verificato» (una sola
 // volta per file). Così: se c'è «verificato», il file era già intero sul disco; se c'è solo «intento», alla ripresa
 // si guarda il disco (§ 9.5 regola 2). [DA VERIFICARE con la prova di carico, § 15.2 p. 5] se serve scaricare a
@@ -51,6 +65,16 @@ public enum FaseRegistro: String, Codable, Sendable {
     case tenuto
     /// Fine di un giro di annullamento.
     case fineAnnullamento = "fine-annullamento"
+    /// Sul posto: la parola di consenso di questo giro (spec § 9.3), scritta prima di toccare qualunque file.
+    case consenso
+    /// Annullamento sul posto: un file sta per tornare nel backup (portata sul disco PRIMA di spostarlo).
+    case rimetti
+    /// Il file è tornato nel backup.
+    case rimesso
+    /// Annullamento sul posto: un doppione di uno zip tolto sta per essere rifatto nel backup (copia del file tenuto).
+    case ricrea
+    /// Il doppione è stato rifatto e verificato.
+    case ricreato
 }
 
 public struct RigaRegistro: Codable, Sendable, Equatable {
@@ -75,10 +99,15 @@ public struct RigaRegistro: Codable, Sendable, Equatable {
     public var motivo: String?
     /// Identità dell'esecuzione (righe avvio e ripresa).
     public var esecuzione: String?
+    /// Identità del giro (sul posto: righe avvio, ripresa e consenso).
+    public var giro: String?
+    /// La parola di consenso scritta dall'utente (riga «consenso»).
+    public var parola: String?
 
     public init(n: Int? = nil, vista: Int? = nil, produci: String? = nil, t: String, fase: FaseRegistro,
                 azione: String? = nil, da: String? = nil, a: String? = nil, dim: UInt64? = nil, crc: String? = nil,
-                sha256: String? = nil, parte: String? = nil, motivo: String? = nil, esecuzione: String? = nil) {
+                sha256: String? = nil, parte: String? = nil, motivo: String? = nil, esecuzione: String? = nil,
+                giro: String? = nil, parola: String? = nil) {
         self.n = n
         self.vista = vista
         self.produci = produci
@@ -93,6 +122,8 @@ public struct RigaRegistro: Codable, Sendable, Equatable {
         self.parte = parte
         self.motivo = motivo
         self.esecuzione = esecuzione
+        self.giro = giro
+        self.parola = parola
     }
 
     /// Di quale operazione parla la riga (nil per avvio, ripresa, fine).
@@ -159,6 +190,10 @@ public struct StatoOperazione: Sendable, Equatable {
     public var parti: [String] = []
     /// Numero di riga (da 0) dell'ultimo «intento»: per percorrere il registro al contrario.
     public var ultimoIntento = 0
+    /// L'azione dell'ultimo «intento» (estrai, copia, sposta, clona, produci).
+    public var azione: String?
+    /// SHA-256 scritta nell'«intento» (sul posto: l'impronta del file sciolto letta prima di spostarlo).
+    public var impronta: String?
 
     // Annullamento:
     /// C'è un «togli» senza «tolto» (interruzione): alla ripresa si guarda il disco.
@@ -166,6 +201,29 @@ public struct StatoOperazione: Sendable, Equatable {
     /// Il file scritto è stato tolto da un annullamento.
     public var tolto = false
     /// L'ultimo annullamento non l'ha tolto: il motivo.
+    public var tenuto: String?
+
+    // Annullamento sul posto:
+    /// Dove torna il file, NEL BACKUP (riga «rimetti»).
+    public var rimettiA: String?
+    /// C'è un «rimetti» senza «rimesso» (interruzione): alla ripresa si guarda il disco.
+    public var rimettiInSospeso = false
+    /// Il file è tornato nel backup.
+    public var rimesso = false
+    /// Dove si rifà il doppione, NEL BACKUP (riga «ricrea»), e il suo temporaneo.
+    public var ricreaA: String?
+    public var ricreaParte: String?
+    public var ricreaInSospeso = false
+    /// Il doppione è stato rifatto e verificato.
+    public var ricreato = false
+}
+
+/// Lo stato di uno zip del backup nel riordino sul posto (righe con `azione` «zip», per il nome `da`).
+public struct StatoZip: Sendable, Equatable {
+    /// C'è un «togli» senza «tolto» (interruzione): alla ripresa si guarda il disco.
+    public var togliInSospeso = false
+    public var tolto = false
+    /// L'ultimo tentativo non l'ha tolto: il motivo.
     public var tenuto: String?
 }
 
@@ -184,6 +242,15 @@ public struct LetturaRegistro: Sendable {
     public var cartelle: Set<String> = []
     /// I temporanei nominati dalle righe «intento» («cartella/.riordino-parte-…»).
     public var temporanei: Set<String> = []
+    /// Sul posto: i giri che hanno la riga «consenso».
+    public var consensi: Set<String> = []
+    /// Sul posto: zip del backup (percorso relativo al backup) → il suo stato.
+    public var zip: [String: StatoZip] = [:]
+    /// Annullamento sul posto: la cartella del backup dove tornano i file degli zip tolti (dalla prima riga «annulla»
+    /// che la nomina).
+    public var ripristino: String?
+    /// Annullamento sul posto: i temporanei NEL BACKUP nominati dalle righe «ricrea».
+    public var temporaneiNelBackup: Set<String> = []
 
     public init() {}
 
@@ -208,7 +275,22 @@ public struct LetturaRegistro: Sendable {
     mutating func aggiungi(_ r: RigaRegistro) {
         let posizione = righe.count
         righe.append(r)
-        if r.fase == .annulla { annullamenti += 1 }
+        if r.fase == .annulla {
+            annullamenti += 1
+            if ripristino == nil, let a = r.a { ripristino = a }
+        }
+        if r.fase == .consenso, let g = r.giro, r.parola == Registro.parolaConsenso { consensi.insert(g) }
+        if r.azione == "zip", let z = r.da {
+            var sz = zip[z] ?? StatoZip()
+            switch r.fase {
+            case .togli: sz.togliInSospeso = true; sz.tenuto = nil
+            case .tolto: sz.togliInSospeso = false; sz.tolto = true; sz.tenuto = nil
+            case .tenuto: sz.togliInSospeso = false; sz.tenuto = r.motivo ?? "non tolto"
+            default: break
+            }
+            zip[z] = sz
+            return
+        }
         // le righe dei temporanei e delle cartelle tolti (annullamento) non hanno `n`, `vista` o `produci`
         guard let k = r.chiave else { return }
         var s = stati[k] ?? StatoOperazione()
@@ -225,6 +307,8 @@ public struct LetturaRegistro: Sendable {
             s.dim = r.dim
             s.crc = r.crc
             s.ultimoIntento = posizione
+            s.azione = r.azione
+            s.impronta = r.sha256
             s.togliInSospeso = false
             s.tolto = false
             s.tenuto = nil
@@ -257,7 +341,28 @@ public struct LetturaRegistro: Sendable {
         case .errore:
             s.errore = r.motivo ?? "errore"
             s.verificato = nil
-        case .avvio, .ripresa, .fine, .annulla, .fineAnnullamento:
+        case .rimetti:
+            s.rimettiA = r.a
+            s.rimettiInSospeso = true
+            s.tenuto = nil
+        case .rimesso:
+            s.rimettiInSospeso = false
+            s.rimesso = true
+            s.tenuto = nil
+        case .ricrea:
+            s.ricreaA = r.a
+            s.ricreaParte = r.parte
+            s.ricreaInSospeso = true
+            s.tenuto = nil
+            if let a = r.a, let p = r.parte {
+                let cartella = Percorsi.cartella(a)
+                temporaneiNelBackup.insert(cartella.isEmpty ? p : cartella + "/" + p)
+            }
+        case .ricreato:
+            s.ricreaInSospeso = false
+            s.ricreato = true
+            s.tenuto = nil
+        case .avvio, .ripresa, .fine, .annulla, .fineAnnullamento, .consenso:
             break
         }
         stati[k] = s
@@ -294,5 +399,36 @@ public final class Registro {
         byte.append(0x0A)
         try file.aggiungi(byte, scarica: scarica)
         lettura.aggiungi(riga)
+    }
+}
+
+// MARK: - consenso (riordino sul posto)
+
+/// Il consenso dell'utente a lavorare sul backup, GIÀ SCRITTO nel registro (riga «consenso», portata sul disco).
+/// Si ottiene solo da `Registro.registraConsenso` (l'inizializzatore è visibile solo in questo file): chi toglie uno
+/// zip (RimozioneControllata.togliZipSvuotato) lo chiede, così nessuno zip si toglie senza il consenso registrato.
+public struct ConsensoRegistrato: Sendable {
+    /// Il giro (l'invocazione del comando) a cui vale il consenso.
+    public let giro: String
+    let parola: String
+
+    fileprivate init(giro: String, parola: String) {
+        self.giro = giro
+        self.parola = parola
+    }
+}
+
+extension Registro {
+    /// La parola che l'utente deve scrivere (spec § 9.3).
+    public static let parolaConsenso = "RIORDINA"
+
+    /// Scrive la riga «consenso» del giro e la porta sul disco. Solo con la parola esatta (maiuscole comprese).
+    func registraConsenso(parola: String, esecuzione: String, giro: String) throws -> ConsensoRegistrato {
+        guard parola == Registro.parolaConsenso else {
+            throw NonTolto("la parola di consenso non è «\(Registro.parolaConsenso)»: non tocco nulla")
+        }
+        try scrivi(RigaRegistro(t: adesso(), fase: .consenso, esecuzione: esecuzione, giro: giro, parola: parola),
+                   scarica: true)
+        return ConsensoRegistrato(giro: giro, parola: parola)
     }
 }

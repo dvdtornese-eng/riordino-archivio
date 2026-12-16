@@ -1,0 +1,115 @@
+# Riordino Backup, passo 9: il programma per il Mac (SwiftUI, macOS 13 o più recente) impacchettato in
+# «Riordino Backup.app» (arm64 + x86_64, firma ad hoc) e nel DMG con la cartella Applicazioni, lo sfondo e la guida
+# per la prima apertura (scripts/crea-app.sh e scripts/crea-dmg.sh). Poi apre il DMG e prova il programma che c'è
+# dentro: firma, contenuto, il motore (copia nuova dell'archivio finto, il backup resta identico) e i sette passi della
+# finestra percorsi da soli (--istantanee), con un'immagine di ogni passo, chiara e scura, fra gli artefatti.
+# Non pubblica niente: il DMG e versione.json sono artefatti da scaricare.
+#
+# Parte SOLO a mano («Run workflow»): il job sul Mac non gira a ogni modifica.
+name: Riordino Backup, programma per il Mac (DMG)
+
+# Minuti macOS a pagamento: parte SOLO a mano («Run workflow»).
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: riordino-backup-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    name: Programma e DMG sul Mac
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      RIORDINO_ARCHIVIO_FINTO: /tmp/archivio-finto
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versioni
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Crea l'archivio finto (nessun dato reale)
+        run: python3 -I prove/crea-archivio-finto.py "$RIORDINO_ARCHIVIO_FINTO"
+
+      - name: Compila tutto e prova la guida sul Mac
+        run: |
+          swift build
+          swift test --filter GuidaRiordinoTests
+
+      - name: Compila e impacchetta «Riordino Backup.app»
+        run: bash scripts/crea-app.sh
+
+      - name: Firma ad hoc, architetture, Info.plist, icona
+        run: |
+          set -euo pipefail
+          APP="dist/Riordino Backup.app"
+          codesign -dv --verbose=4 "$APP" 2>&1 | tee dist/firma.txt
+          grep -q "Signature=adhoc" dist/firma.txt
+          ARCHI="$(lipo -archs "$APP/Contents/MacOS/RiordinoBackup")"
+          echo "Architetture: $ARCHI"
+          [[ "$ARCHI" == *arm64* && "$ARCHI" == *x86_64* ]]
+          plutil -p "$APP/Contents/Info.plist"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")" = "13.0"
+          test -s "$APP/Contents/Resources/Icona.icns"
+          otool -L "$APP/Contents/MacOS/RiordinoBackup"
+
+      - name: Crea il DMG
+        run: bash scripts/crea-dmg.sh
+
+      - name: Apri il DMG e prova il programma che c'è dentro
+        run: |
+          set -euo pipefail
+          hdiutil verify dist/Riordino-Backup-macOS.dmg
+          PUNTO="$(mktemp -d /tmp/dmg.XXXXXX)"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$PUNTO" dist/Riordino-Backup-macOS.dmg
+          ls -la "$PUNTO"
+          test -L "$PUNTO/Applicazioni"
+          test "$(readlink "$PUNTO/Applicazioni")" = "/Applications"
+          test -f "$PUNTO/Come aprirlo la prima volta.html"
+          test -f "$PUNTO/LEGGIMI.txt"
+          test -f "$PUNTO/.background/sfondo.png"
+          codesign --verify --deep --strict --verbose=2 "$PUNTO/Riordino Backup.app"
+          codesign -dv "$PUNTO/Riordino Backup.app"
+          PROGRAMMA="$PUNTO/Riordino Backup.app/Contents/MacOS/RiordinoBackup"
+          test "$("$PROGRAMMA" --versione)" = "$(tr -d '[:space:]' < VERSIONE)"
+          # impronte del backup prima e dopo: il programma non deve cambiare nemmeno un byte
+          impronte() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256); }
+          impronte "$RIORDINO_ARCHIVIO_FINTO" > /tmp/prima.txt
+          # il motore dentro il programma impacchettato: copia nuova dell'archivio finto
+          "$PROGRAMMA" --verifica-motore "$RIORDINO_ARCHIVIO_FINTO/takeout" /tmp/verifica-motore
+          # i sette passi della finestra, da soli (su una copia del backup), con le immagini
+          "$PROGRAMMA" --istantanee "$PWD/dist/istantanee" "$RIORDINO_ARCHIVIO_FINTO/takeout"
+          impronte "$RIORDINO_ARCHIVIO_FINTO" > /tmp/dopo.txt
+          diff /tmp/prima.txt /tmp/dopo.txt
+          ls -la dist/istantanee
+          test "$(ls dist/istantanee/*.png | wc -l)" -ge 20
+          hdiutil detach "$PUNTO"
+
+      - name: Carica il DMG e versione.json
+        uses: actions/upload-artifact@v4
+        with:
+          name: riordino-backup-dmg
+          path: |
+            dist/Riordino-Backup-macOS.dmg
+            dist/versione.json
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Carica le immagini dei passi
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: riordino-backup-istantanee
+          path: dist/istantanee/
+          retention-days: 14
+          if-no-files-found: warn

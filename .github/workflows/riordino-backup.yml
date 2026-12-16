@@ -1,0 +1,747 @@
+# Riordino Backup, passi 1-8: prova il motore (Swift) su Linux: analisi e Pianificatore (solo lettura),
+# Esecutore in modalità «copia nuova» (scrive SOLO nella destinazione, con registro, ripresa e verifica),
+# Annullatore (toglie dalla destinazione SOLO quello che ha scritto la copia, controllando ogni file) e
+# riordino «sul posto» (passo 6: sposta i file sciolti, svuota e verifica gli zip, li toglie solo con la parola
+# RIORDINA; sempre su COPIE dell'archivio finto in /tmp, mai sull'originale) con il suo annullamento.
+#
+# Crea l'archivio FINTO (prove/crea-archivio-finto.py, nessun dato reale),
+# esegue le prove (swift test), poi la scheda «Cosa c'è nel tuo backup», l'anteprima e la copia nuova
+# sull'archivio finto. Controlla che analisi e anteprima non cambino nemmeno un byte, né nel backup né nella
+# destinazione (che non deve nemmeno essere creata), e che la copia lasci il backup identico, scriva solo
+# nelle sue cartelle in /tmp, riprenda dopo un'interruzione e dia lo stesso risultato di una copia intera.
+# Poi annulla le copie: l'anteprima non cambia un byte (nemmeno in .riordino), con --si la destinazione torna
+# com'era (resta solo .riordino con la storia), i file dell'utente e quelli cambiati restano, un annullamento
+# interrotto si riprende, una copia annullata non si riprende, e il backup resta identico. Sul posto: senza
+# consenso niente cambia, con il consenso gli zip verificati si tolgono, un'interruzione si riprende, l'annullamento
+# rimette ogni file (gli zip tolti come cartelle in «Takeout ripristinato») e i file sciolti tornano gli stessi
+# (stesso numero di file). Posta (passo 7): indice.csv e allegati estratti dalla casella, controllati con il modulo
+# email di Python, tolti dall'annullamento; una casella finta di 400 MB (build ottimizzata) si copia con poca memoria
+# (letta a pezzi), con gli allegati identici e i doppioni scritti una volta sola, e resta intatta. iCloud Foto
+# (passo 8): le copie di privacy.apple.com (zip ed estratte) e di icloudpd passano dalle stesse fasi (anteprima,
+# copia, sul posto, annullamento), controllate con prove/prova-icloud.py; la libreria di Foto del Mac esce con 3.
+# Passo 9: qui si prova anche la guida del programma per il Mac (GuidaRiordino, senza interfaccia); sul Mac
+# si compila anche l'app. L'app e il DMG hanno il loro lavoro: riordino-backup-dmg.yml.
+# Parte a ogni push su main e a ogni pull request. Il motore usa solo Foundation e la
+# zlib del sistema. Il job sul Mac (cloni, RENAME_EXCL, F_FULLFSYNC) parte SOLO a mano («Run workflow» con
+# «mac» spuntato). Il repository è pubblico, ma il job sul Mac resta a mano. Non pubblica niente.
+name: Riordino Backup, prove del motore
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: 'Prova anche sul Mac (minuti macOS a pagamento)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: riordino-backup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    name: Prove su Linux (Swift 6.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # immagine ufficiale di Swift (swift.org); il pacchetto chiede Swift 5.9 o più recente
+    container: swift:6.0
+    env:
+      RIORDINO_ARCHIVIO_FINTO: /tmp/archivio-finto
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Python per l'archivio finto
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends python3 > /dev/null
+          swift --version
+          python3 --version
+
+      - name: Crea l'archivio finto
+        run: python3 -I prove/crea-archivio-finto.py "$RIORDINO_ARCHIVIO_FINTO"
+
+      - name: Compila
+        run: swift build
+
+      - name: Prove (XCTest)
+        run: swift test
+
+      - name: Scheda sull'archivio finto
+        run: |
+          set -euo pipefail
+          # impronta della cartella prima: percorso, dimensione, data di modifica e contenuto di ogni file
+          impronta() { find "$RIORDINO_ARCHIVIO_FINTO" -printf '%P %s %T@\n' | sort; find "$RIORDINO_ARCHIVIO_FINTO" -type f -exec sha256sum {} + | sort; }
+          impronta > /tmp/prima.txt
+
+          swift run riordino analizza "$RIORDINO_ARCHIVIO_FINTO/takeout"
+          swift run riordino analizza "$RIORDINO_ARCHIVIO_FINTO/icloud"
+          swift run riordino analizza "$RIORDINO_ARCHIVIO_FINTO/takeout" --json > /tmp/takeout.json
+          python3 -I -c 'import json; d = json.load(open("/tmp/takeout.json")); assert d["riconoscimento"]["tipo"] == "google-takeout", d["riconoscimento"]; assert d["soloLettura"] is True; print("JSON ok")'
+
+          # Google e Apple nella stessa cartella: va rifiutata con il codice 2
+          set +e
+          swift run riordino analizza "$RIORDINO_ARCHIVIO_FINTO" > /tmp/misto.txt
+          codice=$?
+          set -e
+          cat /tmp/misto.txt
+          test "$codice" -eq 2 || { echo "atteso il codice 2 (misto), avuto $codice"; exit 1; }
+
+          impronta > /tmp/dopo.txt
+          diff /tmp/prima.txt /tmp/dopo.txt && echo "La cartella analizzata è rimasta identica."
+
+          {
+            echo "### Scheda dell'archivio finto (Takeout)"
+            echo '```'
+            swift run riordino analizza "$RIORDINO_ARCHIVIO_FINTO/takeout"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Anteprima del riordino sull'archivio finto
+        run: |
+          set -euo pipefail
+          riordino="$(swift build --show-bin-path)/riordino"
+          # una destinazione che esiste (vuota) e una che non esiste: l'anteprima non deve crearla né scriverci
+          mkdir -p /tmp/destinazione-vuota
+          impronta() {
+            for c in "$RIORDINO_ARCHIVIO_FINTO" /tmp/destinazione-vuota; do
+              find "$c" -printf '%P %s %T@\n' | sort; find "$c" -type f -exec sha256sum {} + | sort
+            done
+          }
+          impronta > /tmp/prima.txt
+
+          "$riordino" anteprima "$RIORDINO_ARCHIVIO_FINTO/takeout" --destinazione /tmp/destinazione-vuota --fuso Europe/Rome
+          "$riordino" anteprima "$RIORDINO_ARCHIVIO_FINTO/takeout" --destinazione /tmp/destinazione-nuova --json > /tmp/piano.json
+          # stesso backup, stesso piano (senza destinazione: lo spazio libero di un disco cambia da sé)
+          "$riordino" anteprima "$RIORDINO_ARCHIVIO_FINTO/takeout" --json > /tmp/piano-1.json
+          "$riordino" anteprima "$RIORDINO_ARCHIVIO_FINTO/takeout" --json > /tmp/piano-2.json
+          cmp /tmp/piano-1.json /tmp/piano-2.json || { echo "due piani diversi per lo stesso backup"; exit 1; }
+          echo "Stesso backup, stesso piano."
+          python3 -I -c '
+          import json
+          p = json.load(open("/tmp/piano.json"))
+          c = p["conti"]
+          assert p["pronto"] is True and p["soloLettura"] is True, p["spiegazione"]
+          assert c["tornano"] is True, "i conti del piano non tornano"
+          assert len(p["file"]) == c["nelBackup"]["file"] == sum(v["file"] for v in c["perDestino"].values())
+          assert all(v.get("a") or v["destino"] == "doppione" for v in p["file"]), "un file senza posto"
+          assert p["destinazione"]["esiste"] is False and p["destinazione"]["usabile"] is True
+          print("Piano ok:", c["nelBackup"]["file"], "file,", len(p["viste"]), "viste")
+          '
+          test ! -e /tmp/destinazione-nuova || { echo "l'anteprima ha creato la destinazione"; exit 1; }
+
+          # codici di uscita: 0 iCloud Foto (dal passo 8), 2 misto, 1 destinazione dentro il backup
+          controlla() {
+            atteso=$1; shift
+            set +e; "$riordino" anteprima "$@" > /dev/null; codice=$?; set -e
+            test "$codice" -eq "$atteso" || { echo "anteprima $*: atteso $atteso, avuto $codice"; exit 1; }
+          }
+          controlla 0 "$RIORDINO_ARCHIVIO_FINTO/icloud"
+          controlla 0 "$RIORDINO_ARCHIVIO_FINTO/icloud-estratto"
+          controlla 0 "$RIORDINO_ARCHIVIO_FINTO/icloudpd"
+          controlla 2 "$RIORDINO_ARCHIVIO_FINTO"
+          controlla 1 "$RIORDINO_ARCHIVIO_FINTO/takeout" --destinazione "$RIORDINO_ARCHIVIO_FINTO/takeout/riordino"
+          controlla 0 "$RIORDINO_ARCHIVIO_FINTO/takeout-estratto"
+          echo "Codici di uscita ok."
+
+          impronta > /tmp/dopo.txt
+          diff /tmp/prima.txt /tmp/dopo.txt && echo "Backup e destinazione sono rimasti identici."
+
+          {
+            echo "### Anteprima del riordino dell'archivio finto (Takeout)"
+            echo '```'
+            "$riordino" anteprima "$RIORDINO_ARCHIVIO_FINTO/takeout" --fuso Europe/Rome
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Copia nuova sull'archivio finto
+        run: |
+          set -euo pipefail
+          riordino="$(swift build --show-bin-path)/riordino"
+          fin="$RIORDINO_ARCHIVIO_FINTO"
+          # impronta del backup prima: dopo tutte le copie deve essere identica
+          impronta() { find "$fin" -printf '%P %s %T@\n' | sort; find "$fin" -type f -exec sha256sum {} + | sort; }
+          impronta > /tmp/prima-copia.txt
+          # esegui <codice atteso> <argomenti di «riordino copia»>: stdout in /tmp/uscita.txt, stderr in /tmp/errori.txt
+          esegui() {
+            atteso=$1; shift
+            set +e; "$riordino" copia "$@" > /tmp/uscita.txt 2> /tmp/errori.txt; codice=$?; set -e
+            test "$codice" -eq "$atteso" || { cat /tmp/uscita.txt /tmp/errori.txt; echo "copia $*: atteso $atteso, avuto $codice"; exit 1; }
+          }
+
+          # 1. copia intera
+          esegui 0 "$fin/takeout" --destinazione /tmp/copia-intera --fuso Europe/Rome
+          cat /tmp/uscita.txt
+          # la posta (passo 7): indice, allegati e messaggi da controllare, confrontati con il modulo email di Python
+          python3 -I prove/controlla-posta.py "$fin/takeout-estratto/Takeout/Posta/Tutta la posta, inclusi Spam e Cestino.mbox" \
+            /tmp/copia-intera /tmp/copia-intera/.riordino/rapporto.json
+
+          # 2. fermata dopo 10 file come se mancasse la corrente (codice 6), poi ripresa senza opzioni (quelle registrate)
+          esegui 6 "$fin/takeout" --destinazione /tmp/copia-ripresa --fuso Europe/Rome --prova 10
+          find /tmp/copia-ripresa -name '.riordino-parte-*' | grep -q . || { echo "manca il temporaneo dell'interruzione"; exit 1; }
+          esegui 0 "$fin/takeout" --destinazione /tmp/copia-ripresa --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          assert r["stato"] == "completa" and r["codice"] == 0, r["spiegazione"]
+          assert r["ripresa"] is True and r["giri"] == 2, (r["ripresa"], r["giri"])
+          c = r["conti"]
+          assert c["tornano"] is True, "i conti della copia non tornano"
+          assert sum(v["file"] for v in c["perEsito"].values()) == c["prima"]["file"] == len(r["file"])
+          assert all(e["esito"] in ("scritto", "doppione") for e in r["file"]), "un file senza destino compiuto"
+          assert not r["temporaneiRimasti"] and not r["fileEstranei"]
+          assert r["indiceViste"] == "Viste.html" and all(v["aPosto"] for v in r["viste"])
+          print("Rapporto ok:", c["dopo"]["file"], "file scritti e verificati,", len(r["viste"]), "viste nell indice")
+          '
+          test -z "$(find /tmp/copia-ripresa -name '.riordino-parte-*')" || { echo "temporanei rimasti"; exit 1; }
+
+          # 3. la copia interrotta e ripresa è identica a quella intera: nomi, contenuto, date (fuori da .riordino)
+          albero() {
+            cd "$1"
+            find . -path ./.riordino -prune -o -type f ! -name Viste.html -printf '%P %s %T@\n' | sort
+            find . -path ./.riordino -prune -o -type f -print0 | sort -z | xargs -0 sha256sum
+          }
+          diff <(albero /tmp/copia-intera) <(albero /tmp/copia-ripresa)
+          echo "Copia interrotta e ripresa = copia intera."
+
+          # 4. registro: una riga JSON per evento; ogni file del piano finisce con «fatto» e «verificato»
+          python3 -I -c '
+          import json
+          d = "/tmp/copia-ripresa/.riordino/"
+          righe = [json.loads(l) for l in open(d + "registro.jsonl")]
+          piano = json.load(open(d + "piano.json"))
+          assert righe[0]["fase"] == "avvio" and righe[-1]["fase"] == "fine", "inizio o fine del registro"
+          assert sum(1 for r in righe if r["fase"] == "ripresa") == 1
+          for v in piano["file"]:
+              if not v.get("a"):
+                  continue
+              fasi = [r["fase"] for r in righe if r.get("n") == v["n"]]
+              assert fasi[0] == "intento" and fasi[-2:] == ["fatto", "verificato"], (v["n"], fasi)
+          print("Registro ok:", len(righe), "righe")
+          '
+
+          # 5. rilanciata a copia finita: finisce subito, senza riscrivere nulla
+          prima=$(albero /tmp/copia-intera)
+          esegui 0 "$fin/takeout" --destinazione /tmp/copia-intera
+          test "$prima" = "$(albero /tmp/copia-intera)"
+
+          # 6. rifiuti, senza scrivere nulla: cartella non vuota, dentro il backup, piano diverso, misto
+          mkdir -p /tmp/copia-non-vuota && echo ciao > /tmp/copia-non-vuota/lettera.txt
+          esegui 1 "$fin/takeout" --destinazione /tmp/copia-non-vuota
+          test "$(ls -A /tmp/copia-non-vuota)" = "lettera.txt"
+          esegui 1 "$fin/takeout" --destinazione "$fin/takeout/riordino"
+          esegui 1 "$fin/takeout" --destinazione /tmp/copia-intera --schema anno
+          esegui 2 "$fin" --destinazione /tmp/copia-misto
+          esegui 1 "$fin/takeout"
+          test ! -e /tmp/copia-misto
+          echo "Codici di uscita ok."
+
+          # 7. cartella già estratta (file sciolti: copiati, con la loro data di modifica)
+          esegui 0 "$fin/takeout-estratto" --destinazione /tmp/copia-estratta --fuso Europe/Rome
+
+          # 8. il backup è rimasto identico, byte per byte
+          impronta > /tmp/dopo-copia.txt
+          diff /tmp/prima-copia.txt /tmp/dopo-copia.txt && echo "Il backup è rimasto identico."
+
+          {
+            echo "### Copia nuova dell'archivio finto (Takeout), interrotta e ripresa"
+            echo '```'
+            cat /tmp/copia-ripresa/.riordino/rapporto.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Annullamento della copia nuova sull'archivio finto
+        run: |
+          set -euo pipefail
+          riordino="$(swift build --show-bin-path)/riordino"
+          fin="$RIORDINO_ARCHIVIO_FINTO"
+          impronta() { find "$fin" -printf '%P %s %T@\n' | sort; find "$fin" -type f -exec sha256sum {} + | sort; }
+          impronta > /tmp/prima-annulla.txt
+          # tutto quello che c'è in una cartella, .riordino compresa: tipo, dimensione, data, contenuto
+          tutto() { find "$1" -printf '%P %y %s %T@\n' | sort; find "$1" -type f -print0 | sort -z | xargs -0 -r sha256sum; }
+          # cosa resta fuori da .riordino (file e cartelle)
+          resta() { find "$1" -mindepth 1 -path "$1/.riordino" -prune -o -print | sort; }
+          # comando <copia|annulla> <codice atteso> <argomenti>: stdout in /tmp/uscita.txt, stderr in /tmp/errori.txt
+          comando() {
+            cosa=$1; atteso=$2; shift 2
+            set +e; "$riordino" "$cosa" "$@" > /tmp/uscita.txt 2> /tmp/errori.txt; codice=$?; set -e
+            test "$codice" -eq "$atteso" || { cat /tmp/uscita.txt /tmp/errori.txt; echo "$cosa $*: atteso $atteso, avuto $codice"; exit 1; }
+          }
+
+          # 1. copia nuova in una cartella che c'era già, vuota
+          mkdir -p /tmp/annulla-uno
+          comando copia 0 "$fin/takeout" --destinazione /tmp/annulla-uno --fuso Europe/Rome
+
+          # 2. anteprima (senza --si): dice cosa toglierebbe e non tocca nulla, nemmeno il registro
+          tutto /tmp/annulla-uno > /tmp/a-prima.txt
+          comando annulla 0 --destinazione /tmp/annulla-uno
+          cat /tmp/uscita.txt
+          comando annulla 0 --destinazione /tmp/annulla-uno --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          c = r["conti"]["perEsito"]
+          assert r["stato"] == "anteprima" and r["codice"] == 0, r["spiegazione"]
+          # 82: i 72 file e le viste della copia più i 10 della posta (indice, 8 allegati, «Da controllare.mbox»)
+          assert c["da-togliere"]["file"] == 82 and c["da-togliere"]["byte"] > 0, c
+          assert c["da-controllare"]["file"] == 0 and not r["fileEstranei"], r
+          print("Anteprima ok:", c["da-togliere"]["file"], "file,", c["da-togliere"]["byte"], "byte da togliere")
+          '
+          tutto /tmp/annulla-uno > /tmp/a-dopo.txt
+          diff /tmp/a-prima.txt /tmp/a-dopo.txt && echo "L'anteprima non ha toccato nulla."
+
+          # 3. con --si: la cartella torna com'era (vuota), restano solo il registro e i rapporti in .riordino
+          comando annulla 0 --destinazione /tmp/annulla-uno --si
+          cat /tmp/uscita.txt
+          test "$(ls -A /tmp/annulla-uno)" = ".riordino" || { ls -AR /tmp/annulla-uno; exit 1; }
+          test -f /tmp/annulla-uno/.riordino/annullamento.txt && test -f /tmp/annulla-uno/.riordino/registro.jsonl
+          python3 -I -c '
+          import json
+          righe = [json.loads(l) for l in open("/tmp/annulla-uno/.riordino/registro.jsonl")]
+          i = next(k for k, r in enumerate(righe) if r["fase"] == "annulla")
+          assert righe[-1]["fase"] == "fine-annullamento" and righe[-1]["motivo"] == "completo", righe[-1]
+          togli = [k for k, r in enumerate(righe) if r["fase"] == "togli" and k > i]
+          tolto = [k for k, r in enumerate(righe) if r["fase"] == "tolto" and (r.get("n") or r.get("produci"))]
+          assert len(togli) == len(tolto) == 82, (len(togli), len(tolto))
+          assert all(a < b for a, b in zip(togli, tolto)), "un «tolto» prima del suo «togli»"
+          print("Registro dell annullamento ok:", len(righe), "righe")
+          '
+
+          # 4. rilanciato: non c'è più niente da togliere, nulla cambia
+          tutto /tmp/annulla-uno > /tmp/a-prima.txt
+          comando annulla 0 --destinazione /tmp/annulla-uno
+          tutto /tmp/annulla-uno > /tmp/a-dopo.txt
+          diff /tmp/a-prima.txt /tmp/a-dopo.txt
+          comando annulla 0 --destinazione /tmp/annulla-uno --si --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          c = r["conti"]["perEsito"]
+          assert r["stato"] == "completo" and c["tolto"]["file"] == 0 and c["gia-tolto"]["file"] == 82 and r["giri"] == 2, r
+          '
+          test "$(ls -A /tmp/annulla-uno)" = ".riordino"
+
+          # 5. una copia annullata non si riprende (codice 1, nulla scritto)
+          tutto /tmp/annulla-uno > /tmp/a-prima.txt
+          comando copia 1 "$fin/takeout" --destinazione /tmp/annulla-uno
+          grep -q annullata /tmp/uscita.txt
+          tutto /tmp/annulla-uno > /tmp/a-dopo.txt
+          diff /tmp/a-prima.txt /tmp/a-dopo.txt
+
+          # 6. un file dell'utente resta; un file della copia cambiato dopo resta (codice 7, «da controllare»)
+          comando copia 0 "$fin/takeout-estratto" --destinazione /tmp/annulla-due --fuso Europe/Rome
+          echo mio > /tmp/annulla-due/mio.txt
+          primo="$(python3 -I -c '
+          import json
+          p = json.load(open("/tmp/annulla-due/.riordino/piano.json"))
+          print(next(v["a"] for v in p["file"] if v.get("a") and v["azione"] != "nessuna"))
+          ')"
+          printf 'cambiato' >> "/tmp/annulla-due/$primo"
+          comando annulla 7 --destinazione /tmp/annulla-due
+          comando annulla 7 --destinazione /tmp/annulla-due --si
+          cat /tmp/uscita.txt
+          test "$(cat /tmp/annulla-due/mio.txt)" = mio
+          test -f "/tmp/annulla-due/$primo"
+          test "$(find /tmp/annulla-due -path /tmp/annulla-due/.riordino -prune -o -type f -print | sort)" \
+            = "$(printf '%s\n' "/tmp/annulla-due/$primo" /tmp/annulla-due/mio.txt | sort)" || { resta /tmp/annulla-due; exit 1; }
+
+          # 7. annullamento interrotto come se mancasse la corrente (codice 6), poi ripreso rilanciando
+          comando copia 0 "$fin/takeout" --destinazione /tmp/annulla-tre --fuso Europe/Rome
+          comando annulla 6 --destinazione /tmp/annulla-tre --si --prova 10
+          test "$(tail -n 1 /tmp/annulla-tre/.riordino/registro.jsonl | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["fase"])')" = togli
+          comando annulla 0 --destinazione /tmp/annulla-tre --si --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          assert r["stato"] == "completo" and r["giri"] == 2, r["spiegazione"]
+          '
+          test "$(ls -A /tmp/annulla-tre)" = ".riordino"
+
+          # 8. annullare una copia interrotta: via anche il temporaneo mezzo scritto
+          comando copia 6 "$fin/takeout" --destinazione /tmp/annulla-quattro --fuso Europe/Rome --prova 10
+          comando annulla 0 --destinazione /tmp/annulla-quattro --si
+          test "$(ls -A /tmp/annulla-quattro)" = ".riordino"
+
+          # 9. rifiuti, senza toccare nulla: cartella senza copia, cartella che non c'è, argomenti sbagliati
+          mkdir -p /tmp/annulla-altro && echo ciao > /tmp/annulla-altro/lettera.txt
+          comando annulla 1 --destinazione /tmp/annulla-altro --si
+          test "$(ls -A /tmp/annulla-altro)" = "lettera.txt"
+          comando annulla 1 --destinazione /tmp/annulla-non-esiste --si
+          test ! -e /tmp/annulla-non-esiste
+          comando annulla 1 /tmp/annulla-due --si
+          comando annulla 1
+          echo "Codici di uscita ok."
+
+          # 10. il backup è rimasto identico, byte per byte
+          impronta > /tmp/dopo-annulla.txt
+          diff /tmp/prima-annulla.txt /tmp/dopo-annulla.txt && echo "Il backup è rimasto identico."
+
+          {
+            echo "### Annullamento di una copia nuova con un file cambiato e un file dell'utente"
+            echo '```'
+            cat /tmp/annulla-due/.riordino/annullamento.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Riordino sul posto su una copia dell'archivio finto
+        run: |
+          set -euo pipefail
+          riordino="$(swift build --show-bin-path)/riordino"
+          fin="$RIORDINO_ARCHIVIO_FINTO"
+          impronta() { find "$fin" -printf '%P %s %T@\n' | sort; find "$fin" -type f -exec sha256sum {} + | sort; }
+          impronta > /tmp/sp-fin-prima.txt
+          # i file di un backup fuori dal risultato: percorso, dimensione, data, numero del file (lo stesso numero
+          # dice che è lo stesso file, spostato e non copiato), contenuto; e l'elenco delle cartelle
+          fotografia() {
+            find "$1" -path "$1/Riordinato" -prune -o -type f -printf '%P %s %T@ %i\n' | sort
+            find "$1" -path "$1/Riordinato" -prune -o -type d -printf '%P\n' | sort
+            (cd "$1" && find . -path ./Riordinato -prune -o -type f -print0 | sort -z | xargs -0 -r sha256sum)
+          }
+          comando() {
+            cosa=$1; atteso=$2; shift 2
+            set +e; "$riordino" "$cosa" "$@" > /tmp/uscita.txt 2> /tmp/errori.txt; codice=$?; set -e
+            test "$codice" -eq "$atteso" || { cat /tmp/uscita.txt /tmp/errori.txt; echo "$cosa $*: atteso $atteso, avuto $codice"; exit 1; }
+          }
+          # le prove lavorano su COPIE dell'archivio finto: il riordino sul posto cambia il backup
+          rm -rf /tmp/sulposto && mkdir -p /tmp/sulposto
+          b=/tmp/sulposto/takeout
+          cp -a "$fin/takeout" "$b"
+          fotografia "$b" > /tmp/sp-prima.txt
+
+          # 1. senza consenso: avvertenze e anteprima, il backup non cambia e il risultato non nasce
+          comando sulposto 0 "$b" --destinazione "$b/Riordinato" --fuso Europe/Rome
+          cat /tmp/uscita.txt
+          grep -q "Stai per lavorare direttamente sul tuo backup" /tmp/uscita.txt
+          grep -q "non tornano zip" /tmp/uscita.txt
+          comando sulposto 0 "$b" --destinazione "$b/Riordinato" --fuso Europe/Rome --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          assert r["stato"] == "anteprima" and r["codice"] == 0 and not r["consenso"], r["spiegazione"]
+          assert len(r["avvertenze"]) >= 5 and r["spazio"]["basta"] is True, r["spazio"]
+          ordine = [(z["nome"][-7:], z["esito"]) for z in r["zip"]]
+          assert ordine == [("004.zip", "da-togliere"), ("001.zip", "da-togliere"), ("002.zip", "da-togliere"),
+                            ("005.zip", "resta")], ordine
+          print("Anteprima ok: ordine", [o[0] for o in ordine], "- picco", r["spazio"]["picco"], "byte")
+          '
+          fotografia "$b" > /tmp/sp-dopo.txt
+          diff /tmp/sp-prima.txt /tmp/sp-dopo.txt && test ! -e "$b/Riordinato" && echo "L'anteprima non ha toccato nulla."
+
+          # 2. rifiuti senza toccare nulla: parola sbagliata, destinazione fuori dal backup o non figlia diretta
+          comando sulposto 1 "$b" --destinazione "$b/Riordinato" --consenso riordina
+          comando sulposto 1 "$b" --destinazione /tmp/sulposto/fuori --consenso RIORDINA
+          comando sulposto 1 "$b" --destinazione "$b/Riordinato/sotto" --consenso RIORDINA
+          fotografia "$b" > /tmp/sp-dopo.txt
+          diff /tmp/sp-prima.txt /tmp/sp-dopo.txt && test ! -e "$b/Riordinato" && test ! -e /tmp/sulposto/fuori
+          echo "Rifiuti ok, niente toccato."
+
+          # 3. con il consenso: fermato per prova dopo 5 file, poi ripreso fino in fondo
+          comando sulposto 6 "$b" --destinazione "$b/Riordinato" --fuso Europe/Rome --consenso RIORDINA --prova 5
+          comando sulposto 0 "$b" --destinazione "$b/Riordinato" --consenso RIORDINA --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          assert r["stato"] == "completo" and r["codice"] == 0, r["spiegazione"]
+          assert r["consenso"] and r["ripresa"] and r["giri"] == 2, (r["consenso"], r["ripresa"], r["giri"])
+          assert r["estratti"]["file"] == 71 and r["spostati"]["file"] == 0 and r["zipTolti"]["file"] == 3, r
+          esiti = sorted((z["nome"][-7:], z["esito"]) for z in r["zip"])
+          assert esiti == [("001.zip", "tolto"), ("002.zip", "tolto"), ("004.zip", "tolto"), ("005.zip", "resta")], esiti
+          righe = [json.loads(l) for l in open("/tmp/sulposto/takeout/Riordinato/.riordino/registro.jsonl")]
+          fasi = [x["fase"] for x in righe]
+          # il consenso è registrato, per ogni giro, prima di ogni mossa; ogni zip tolto ha «togli» e poi «tolto»
+          for i, f in enumerate(fasi):
+              if f == "inizio":
+                  assert fasi[i + 1] == "consenso", fasi[i:i + 3]
+          assert fasi.count("consenso") == 2 and fasi.count("togli") == 3 and fasi.count("tolto") == 3, fasi
+          print("Riordino sul posto ok:", r["estratti"]["file"], "file estratti,", r["zipTolti"]["file"], "zip tolti,",
+                r["zipTolti"]["byte"], "byte liberati, rinomina", r["rinomina"])
+          '
+          test "$(ls -A "$b" | tr '\n' ' ')" = "Riordinato takeout-20261201T101500Z-005.zip " || { ls -A "$b"; exit 1; }
+          cmp "$b/takeout-20261201T101500Z-005.zip" "$fin/takeout/takeout-20261201T101500Z-005.zip"
+
+          # 4. rilanciato non fa niente di nuovo; un'analisi dopo non conta il risultato come backup
+          comando sulposto 0 "$b" --destinazione "$b/Riordinato" --consenso RIORDINA
+          comando analizza 0 "$b" --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          assert any(p["codice"] == "risultato-del-programma" for p in r["problemi"]), r["problemi"]
+          print("Analisi dopo il riordino: il risultato non è contato come backup.")
+          '
+
+          # 5. annullamento: l'anteprima non tocca nulla; con --si ogni file torna, gli zip tolti come cartelle
+          fotografia "$b" > /tmp/sp-a-prima.txt
+          comando annulla 0 --destinazione "$b/Riordinato" --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          c = r["conti"]["perEsito"]
+          assert r["stato"] == "anteprima" and r["codice"] == 0, r["spiegazione"]
+          # da togliere: Viste.html, gli altri file prodotti e i 10 file della posta
+          assert c["da-rimettere"]["file"] == 68 and c["da-ricreare"]["file"] == 3 and c["da-togliere"]["file"] == 14, c
+          '
+          fotografia "$b" > /tmp/sp-a-dopo.txt
+          diff /tmp/sp-a-prima.txt /tmp/sp-a-dopo.txt && echo "L'anteprima dell'annullamento non ha toccato nulla."
+          comando annulla 0 --destinazione "$b/Riordinato" --si --json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/uscita.txt"))
+          c = r["conti"]["perEsito"]
+          assert r["stato"] == "completo" and r["codice"] == 0, r["spiegazione"]
+          assert c["rimesso"]["file"] == 68 and c["ricreato"]["file"] == 3 and c["tolto"]["file"] == 14, c
+          assert r["ripristino"] == "Takeout ripristinato", r["ripristino"]
+          '
+          test "$(ls -A "$b/Riordinato")" = ".riordino" || { ls -AR "$b/Riordinato"; exit 1; }
+          # nessun file perso: i contenuti degli zip tolti sono tutti in «Takeout ripristinato», identici
+          python3 -I -c '
+          import collections, hashlib, os, sys, zipfile
+          fin, b = sys.argv[1], sys.argv[2]
+          attesi = collections.Counter()
+          for n in ("001", "002", "004"):
+              with zipfile.ZipFile(os.path.join(fin, "takeout", "takeout-20261201T101500Z-%s.zip" % n)) as z:
+                  for i in z.infolist():
+                      if not i.is_dir():
+                          attesi[hashlib.sha256(z.read(i)).hexdigest()] += 1
+          tornati = collections.Counter()
+          for radice, _, file in os.walk(os.path.join(b, "Takeout ripristinato")):
+              for f in file:
+                  tornati[hashlib.sha256(open(os.path.join(radice, f), "rb").read()).hexdigest()] += 1
+          assert attesi == tornati, (sum(attesi.values()), sum(tornati.values()))
+          print("Nessun file perso:", sum(tornati.values()), "file degli zip tolti tornati identici in «Takeout ripristinato».")
+          ' "$fin" "$b"
+
+          # 6. file sciolti (Takeout già estratto): si spostano (stesso file) e con l'annullamento tornano identici
+          e=/tmp/sulposto/estratto
+          cp -a "$fin/takeout-estratto" "$e"
+          fotografia "$e" > /tmp/sp-e-prima.txt
+          find "$e" -type f -printf '%i\t%P\n' > /tmp/sp-e-numeri.txt
+          comando sulposto 0 "$e" --destinazione "$e/Riordinato" --fuso Europe/Rome --consenso RIORDINA --json
+          python3 -I -c '
+          import json, os, unicodedata
+          nfc = lambda t: unicodedata.normalize("NFC", t)
+          r = json.load(open("/tmp/uscita.txt"))
+          assert r["stato"] == "completo" and r["codice"] == 0, r["spiegazione"]
+          assert r["spostati"]["file"] == 66 and r["estratti"]["file"] == 0 and r["doppioniSciolti"]["file"] == 3, r
+          # spostato, non copiato: nel risultato lo stesso numero di file che aveva nel backup
+          prima = {}
+          for riga in open("/tmp/sp-e-numeri.txt", encoding="utf-8"):
+              numero, percorso = riga.rstrip("\n").split("\t", 1)
+              prima[nfc(percorso)] = int(numero)
+          d = "/tmp/sulposto/estratto/Riordinato"
+          righe = [json.loads(l) for l in open(d + "/.riordino/registro.jsonl")]
+          mosse = [x for x in righe if x["fase"] == "intento" and x.get("azione") == "sposta"]
+          assert len(mosse) == 66, len(mosse)
+          for m in mosse:
+              assert os.stat(os.path.join(d, m["a"])).st_ino == prima[nfc(m["da"])], m
+          print("File sciolti spostati:", len(mosse), "(stesso file, nessuna copia)")
+          '
+          comando annulla 0 --destinazione "$e/Riordinato" --si
+          fotografia "$e" > /tmp/sp-e-dopo.txt
+          diff /tmp/sp-e-prima.txt /tmp/sp-e-dopo.txt && echo "Annullato: il backup sciolto è tornato identico (stessi file, stessi numeri)."
+
+          # 7. l'archivio finto originale non è mai stato toccato
+          impronta > /tmp/sp-fin-dopo.txt
+          diff /tmp/sp-fin-prima.txt /tmp/sp-fin-dopo.txt && echo "L'archivio finto è rimasto identico."
+          {
+            echo "### Annullamento di un riordino sul posto (zip tolti)"
+            echo '```'
+            cat "$b/Riordinato/.riordino/annullamento.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: iCloud Foto (passo 8) su copie dell'archivio finto
+        run: |
+          set -euo pipefail
+          # anteprima, copia nuova (interrotta e ripresa), sul posto con e senza consenso, annullamento; ogni file
+          # confrontato con il suo originale letto da Python (zipfile); l'archivio finto non deve cambiare
+          riordino="$(swift build --show-bin-path)/riordino"
+          python3 -I prove/prova-icloud.py "$RIORDINO_ARCHIVIO_FINTO" "$riordino" | tee /tmp/icloud.txt
+          {
+            echo "### iCloud Foto (passo 8)"
+            echo '```'
+            cat /tmp/icloud.txt
+            echo
+            "$riordino" anteprima "$RIORDINO_ARCHIVIO_FINTO/icloud" --fuso Europe/Rome
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Casella di posta grande, letta a pezzi (build ottimizzata)
+        run: |
+          set -euo pipefail
+          # 400 MB di posta finta: la copia deve restare sotto i 150 MB di memoria (misurata), con gli allegati
+          # identici e i doppioni scritti una volta; l'annullamento toglie tutto e la casella resta intatta
+          swift build -c release
+          python3 -I prove/crea-mbox-grande.py /tmp/posta-grande 400
+          python3 -I prove/prova-mbox-grande.py /tmp/posta-grande "$(swift build -c release --show-bin-path)/riordino" 150 \
+            | tee /tmp/posta-grande.txt
+          {
+            echo "### Casella di posta finta da 400 MB"
+            echo '```'
+            cat /tmp/posta-grande.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  prove-mac:
+    name: Prove sul Mac (solo a mano)
+    if: github.event_name == 'workflow_dispatch' && inputs.mac
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      RIORDINO_ARCHIVIO_FINTO: /tmp/archivio-finto
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Crea l'archivio finto
+        run: python3 -I prove/crea-archivio-finto.py "$RIORDINO_ARCHIVIO_FINTO"
+      - name: Compila e prova (cloni su APFS, RENAME_EXCL, F_FULLFSYNC)
+        run: |
+          swift --version
+          swift build
+          swift test
+      - name: Copia con i cloni e annullamento
+        run: |
+          set -euo pipefail
+          riordino="$(swift build --show-bin-path)/riordino"
+          fin="$RIORDINO_ARCHIVIO_FINTO"
+          # (sul Mac find non ha -printf: impronte con Python) percorso, tipo, dimensione, data, SHA-256
+          tutto() { python3 -I -c '
+          import hashlib, os, stat, sys
+          base = sys.argv[1]
+          for radice, cartelle, file in os.walk(base):
+              for nome in cartelle + file:
+                  p = os.path.join(radice, nome)
+                  st = os.lstat(p)
+                  h = hashlib.sha256(open(p, "rb").read()).hexdigest() if stat.S_ISREG(st.st_mode) else "-"
+                  print(os.path.relpath(p, base), stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns, h)
+          ' "$1" | sort; }
+          tutto "$fin" > /tmp/backup-prima.txt
+          "$riordino" copia "$fin/takeout" --destinazione /tmp/mac-copia --fuso Europe/Rome --json > /tmp/copia.json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/copia.json"))
+          assert r["stato"] == "completa" and r["conti"]["visteClonate"] > 0, (r["spiegazione"], r["conti"])
+          print("Viste clonate:", r["conti"]["visteClonate"])
+          '
+          python3 -I prove/controlla-posta.py "$fin/takeout-estratto/Takeout/Posta/Tutta la posta, inclusi Spam e Cestino.mbox" \
+            /tmp/mac-copia /tmp/copia.json
+          tutto /tmp/mac-copia > /tmp/a-prima.txt
+          "$riordino" annulla --destinazione /tmp/mac-copia
+          tutto /tmp/mac-copia > /tmp/a-dopo.txt
+          diff /tmp/a-prima.txt /tmp/a-dopo.txt && echo "L'anteprima non ha toccato nulla."
+          "$riordino" annulla --destinazione /tmp/mac-copia --si --json > /tmp/annulla.json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/annulla.json"))
+          assert r["stato"] == "completo" and r["codice"] == 0, r["spiegazione"]
+          cloni = [v for v in r["voci"] if v["tipo"] == "vista" and v["esito"] == "tolto"]
+          assert cloni, "nessun clone tolto"
+          print("Tolti", r["conti"]["perEsito"]["tolto"]["file"], "file, di cui", len(cloni), "cloni")
+          '
+          test "$(ls -A /tmp/mac-copia)" = ".riordino" || { ls -AR /tmp/mac-copia; exit 1; }
+          tutto "$fin" > /tmp/backup-dopo.txt
+          diff /tmp/backup-prima.txt /tmp/backup-dopo.txt && echo "Il backup è rimasto identico."
+
+      - name: Riordino sul posto (RENAME_EXCL) e annullamento, su copie dell'archivio finto
+        run: |
+          set -euo pipefail
+          riordino="$(swift build --show-bin-path)/riordino"
+          fin="$RIORDINO_ARCHIVIO_FINTO"
+          # i file di un backup fuori dal risultato: percorso, dimensione, data, numero del file, SHA-256; e le cartelle
+          fotografia() { python3 -I -c '
+          import hashlib, os, stat, sys, unicodedata
+          base = sys.argv[1]
+          for radice, cartelle, file in os.walk(base):
+              if radice == base and "Riordinato" in cartelle:
+                  cartelle.remove("Riordinato")
+              for nome in cartelle + file:
+                  p = os.path.join(radice, nome)
+                  st = os.lstat(p)
+                  rel = unicodedata.normalize("NFC", os.path.relpath(p, base))
+                  if stat.S_ISREG(st.st_mode):
+                      print(rel, st.st_size, st.st_mtime_ns, st.st_ino, hashlib.sha256(open(p, "rb").read()).hexdigest())
+                  else:
+                      print(rel, stat.S_IFMT(st.st_mode))
+          ' "$1" | sort; }
+          fotografia "$fin" > /tmp/mac-fin-prima.txt
+          rm -rf /tmp/mac-sulposto && mkdir -p /tmp/mac-sulposto
+          b=/tmp/mac-sulposto/takeout
+          e=/tmp/mac-sulposto/estratto
+          cp -Rp "$fin/takeout" "$b"
+          cp -Rp "$fin/takeout-estratto" "$e"
+
+          # 1. senza consenso non cambia nulla
+          fotografia "$b" > /tmp/mac-b-prima.txt
+          "$riordino" sulposto "$b" --destinazione "$b/Riordinato" --fuso Europe/Rome > /dev/null
+          fotografia "$b" > /tmp/mac-b-dopo.txt
+          diff /tmp/mac-b-prima.txt /tmp/mac-b-dopo.txt && test ! -e "$b/Riordinato" && echo "Anteprima: nulla toccato."
+
+          # 2. zip svuotati, verificati e tolti con il consenso; rinomina esclusiva del Mac
+          "$riordino" sulposto "$b" --destinazione "$b/Riordinato" --fuso Europe/Rome --consenso RIORDINA --json > /tmp/mac-sp.json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/mac-sp.json"))
+          assert r["stato"] == "completo" and r["codice"] == 0, r["spiegazione"]
+          assert r["estratti"]["file"] == 71 and r["zipTolti"]["file"] == 3, r
+          assert r["rinomina"] == "rename-excl", r["rinomina"]
+          print("Sul posto ok:", r["estratti"]["file"], "file estratti,", r["zipTolti"]["file"], "zip tolti, rinomina", r["rinomina"])
+          '
+          "$riordino" annulla --destinazione "$b/Riordinato" --si --json > /tmp/mac-annulla.json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/mac-annulla.json"))
+          c = r["conti"]["perEsito"]
+          assert r["stato"] == "completo" and r["codice"] == 0, r["spiegazione"]
+          assert c["rimesso"]["file"] == 68 and c["ricreato"]["file"] == 3, c
+          '
+          test "$(ls -A "$b/Riordinato")" = ".riordino" || { ls -AR "$b/Riordinato"; exit 1; }
+          python3 -I -c '
+          import collections, hashlib, os, sys, zipfile
+          fin, b = sys.argv[1], sys.argv[2]
+          attesi, tornati = collections.Counter(), collections.Counter()
+          for n in ("001", "002", "004"):
+              with zipfile.ZipFile(os.path.join(fin, "takeout", "takeout-20261201T101500Z-%s.zip" % n)) as z:
+                  for i in z.infolist():
+                      if not i.is_dir():
+                          attesi[hashlib.sha256(z.read(i)).hexdigest()] += 1
+          for radice, _, file in os.walk(os.path.join(b, "Takeout ripristinato")):
+              for f in file:
+                  tornati[hashlib.sha256(open(os.path.join(radice, f), "rb").read()).hexdigest()] += 1
+          assert attesi == tornati, (sum(attesi.values()), sum(tornati.values()))
+          print("Nessun file perso:", sum(tornati.values()), "file tornati identici in «Takeout ripristinato».")
+          ' "$fin" "$b"
+
+          # 3. file sciolti: spostati con RENAME_EXCL, e con l'annullamento il backup torna identico (stessi numeri)
+          fotografia "$e" > /tmp/mac-e-prima.txt
+          "$riordino" sulposto "$e" --destinazione "$e/Riordinato" --fuso Europe/Rome --consenso RIORDINA --json > /tmp/mac-e.json
+          python3 -I -c '
+          import json
+          r = json.load(open("/tmp/mac-e.json"))
+          assert r["stato"] == "completo" and r["spostati"]["file"] == 66 and r["rinomina"] == "rename-excl", r["spiegazione"]
+          '
+          "$riordino" annulla --destinazione "$e/Riordinato" --si > /dev/null
+          fotografia "$e" > /tmp/mac-e-dopo.txt
+          diff /tmp/mac-e-prima.txt /tmp/mac-e-dopo.txt && echo "File sciolti: il backup è tornato identico."
+
+          # 4. l'archivio finto originale non è stato toccato
+          fotografia "$fin" > /tmp/mac-fin-dopo.txt
+          diff /tmp/mac-fin-prima.txt /tmp/mac-fin-dopo.txt && echo "L'archivio finto è rimasto identico."
+
+      - name: iCloud Foto (passo 8) con i cloni e RENAME_EXCL, su copie dell'archivio finto
+        run: python3 -I prove/prova-icloud.py "$RIORDINO_ARCHIVIO_FINTO" "$(swift build --show-bin-path)/riordino" --mac
+
+      - name: Casella di posta grande, letta a pezzi (build ottimizzata)
+        run: |
+          set -euo pipefail
+          swift build -c release
+          python3 -I prove/crea-mbox-grande.py /tmp/posta-grande 400
+          python3 -I prove/prova-mbox-grande.py /tmp/posta-grande "$(swift build -c release --show-bin-path)/riordino" 150

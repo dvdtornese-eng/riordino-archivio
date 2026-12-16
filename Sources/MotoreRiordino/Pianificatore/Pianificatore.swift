@@ -325,6 +325,11 @@ struct Pianificazione {
                     if partner.contains(c) { partner.insert(k) }
                 }
             }
+            // data scritta dentro il file (EXIF, o creazione del video) dopo il JSON e lo stesso nome, prima della data nel
+            // nome. Si legge solo l'inizio delle foto che restano senza data, anche nelle stime: così i conti coincidono.
+            for k in f.media where date[k] == nil {
+                if let d = dataDentroIlFile(k) { date[k] = d }
+            }
             for k in f.media where date[k] == nil {
                 if let g = DataNelNome.giorno(elementi[k].nome) {
                     date[k] = DataFoto(giorno: g.testo, fonte: .nomeFile, istante: nil, da: nil)
@@ -426,7 +431,7 @@ struct Pianificazione {
                     motivo = "\(video ? "video" : "foto") senza data: il file di dati (JSON) abbinato "
                         + (illeggibile ? "non si legge" : "non ha la data di scatto") + " e nel nome non c'è una data"
                 } else {
-                    motivo = "\(video ? "video" : "foto") senza data: niente file di dati con la data di scatto e nessuna data nel nome"
+                    motivo = "\(video ? "video" : "foto") senza data: niente file di dati con la data di scatto, nessuna data dentro il file e nessuna data nel nome"
                 }
             }
             if let s = separata { motivo += "; \(s): la tengo separata dalle altre" }
@@ -474,6 +479,7 @@ struct Pianificazione {
         case .jsonOriginale: return "presa dal file di dati dell'originale: è una versione modificata"
         case .jsonCompagna: return "presa dal file di dati della foto: è il video di una Live Photo"
         case .stessoNome: return "presa dalla foto con lo stesso nome nella stessa cartella (stesso scatto, per esempio RAW + JPEG)"
+        case .dentroIlFile: return "scritta dentro il file (la data di scatto dell'EXIF, o quella di creazione di un video)"
         case .nomeFile: return "scritta nel nome del file"
         case .csvApple: return "presa dalla sua riga di «Photo Details.csv» (originalCreationDate, in UTC)"
         case .cartellaGiorno: return "presa dalle cartelle anno/mese/giorno in cui stava (come le scrive icloudpd)"
@@ -663,6 +669,15 @@ struct Pianificazione {
             return false
         }
         return true
+    }
+
+    /// La data scritta dentro il file (EXIF o creazione del video), dai primi byte del file. Nil se non c'è o non si legge.
+    /// Non passa dalla barra: è una lettura piccola, fatta prima dei doppioni.
+    func dataDentroIlFile(_ k: Int) -> DataFoto? {
+        let e = elementi[k]
+        guard DataNelFile.estensioni.contains(e.estensione),
+              let byte = try? lavoro.lettore.leggi(e, massimo: DataNelFile.byteDaLeggere) else { return nil }
+        return DataNelFile.dataFoto(byte, estensione: e.estensione, fuso: opzioni.fusoOrario)
     }
 
     /// Un file letto tutto (CRC o impronta): avanti la barra.

@@ -74,11 +74,12 @@ dice come problema grave e il comando esce con 1.
 
 - **Foto e video** (§ 8.1). La data, in ordine: `photoTakenTime` del JSON proprio → JSON dell'originale (versione
   `-modificato`) o della foto (video di una Live Photo) → **[PROPOSTA]** la foto con lo stesso nome nella stessa
-  cartella che ha una data (stesso scatto, RAW + JPEG) → data scritta nel nome (`IMG_20190714_…`, `2019-07-14 …`,
+  cartella che ha una data (stesso scatto, RAW + JPEG) → data scritta dentro il file (EXIF della foto, `mvhd` del video; solo i primi 128 KB) → data scritta nel nome (`IMG_20190714_…`, `2019-07-14 …`,
   solo giorni che esistono) → **`Foto/Senza data/`**. Le date del JSON sono in UTC e si convertono nel fuso del piano
   (una foto delle 23:30 UTC del 31 dicembre, a Roma, va nel gennaio dopo). Ogni voce dice da dove viene la data
-  (`data.fonte`, `data.da`). La data di scatto dentro il file (EXIF/QuickTime), prima fonte della spec, **non si
-  legge ancora** (vedi «Cosa manca»).
+  (`data.fonte`, `data.da`). La data dentro il file (EXIF delle JPEG, `mvhd` di MOV/MP4) si legge dai primi 128 KB, solo per le foto
+  senza data dal JSON o dal nome dello stesso scatto. La spec la mette **prima** del JSON: qui il JSON resta prima
+  ([PROPOSTA] da confermare con Davide). HEIC e i MOV con il box `moov` in fondo non si leggono (restano senza data).
 - **Separate, mai mescolate** (§ 8.1): `Foto/Archivio/`, `Foto/Cestino di Google/`, `Foto/Bloccate/`,
   `Foto/Condivise dal partner/` (dal campo `googlePhotosOrigin.fromPartnerSharing` del JSON), ognuna divisa per data.
 - **Album e «Foto del AAAA» = viste, non copie** (D4): la foto va una volta sola nell'albero per data; l'album è un
@@ -909,11 +910,11 @@ Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della docume
    di `apps/apps.json` (telefono `no`, tablet `no`, desktop `completo`) come per GPU Monitor: `nodi.json` non accetta
    il prefisso `app.`. Restano: l'archiviazione di MailVault, che fa Davide dalla Regia (App Manager, «Togli…»), e
    la prova della prima apertura su un Mac vero con macOS 13, 14, 15 e 26 [DA VERIFICARE].
-6. Da aggiungere al Pianificatore: la **data dentro il file** (EXIF/QuickTime), che per la spec
-   viene prima del JSON; oggi le foto senza JSON e senza data nel nome finiscono in `Senza data` anche se la data ce
-   l'hanno dentro. La scelta delle opzioni (schema, parole per contesto) dall'interfaccia.
+6. Data dentro il file: fatta (EXIF delle JPEG e `mvhd` dei MOV/MP4, dopo il JSON e prima del nome). Restano:
+   HEIC (l'EXIF sta in un box `meta`), MOV con `moov` in fondo, e la priorità della spec (EXIF prima del JSON),
+   da confermare. La scelta delle opzioni (schema, parole per contesto) dall'interfaccia.
 
-Nell'archivio finto mancano ancora: file `.MP`/`.MV` dei Pixel, foto con la data solo nell'EXIF, uno zip ZIP64 vero
+Nell'archivio finto mancano ancora: file `.MP`/`.MV` dei Pixel, HEIC con la data solo nell'EXIF, MOV con `moov` in fondo, uno zip ZIP64 vero
 sopra i 4 GB (i campi ZIP64 sono provati solo su zip piccoli costruiti dalle prove Swift).
 
 ## [DA VERIFICARE] su un backup vero

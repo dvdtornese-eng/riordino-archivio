@@ -61,6 +61,8 @@ public enum FonteData: String, Codable, Sendable {
     case jsonCompagna = "json-compagna"
     /// JSON di un'altra foto con lo stesso nome nella stessa cartella (RAW + JPEG, stesso scatto).
     case stessoNome = "stesso-nome"
+    /// Data scritta dentro il file: EXIF della foto («DateTimeOriginal»), o data di creazione di un video (box «mvhd»).
+    case dentroIlFile = "dentro-il-file"
     /// Data scritta nel nome del file (IMG_20190714_…, Screenshot_2021-06-15…).
     case nomeFile = "nome-file"
     /// iCloud: colonna «originalCreationDate» della sua riga di «Photo Details.csv» (in UTC, portata al fuso del piano).

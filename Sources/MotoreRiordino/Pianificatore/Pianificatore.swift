@@ -123,6 +123,9 @@ struct Pianificazione {
     var doppioneDi: [Int: Int] = [:]
     /// File di dati JSON → la foto di cui è il JSON proprio.
     var fotoDelJSON: [Int: Int] = [:]
+    /// Google: foto o video con un file di dati abbinato da cui non è venuta la data → true se quel file non si legge,
+    /// false se si legge ma non ha la data di scatto. Serve a dire il motivo giusto quando la foto resta senza data.
+    var jsonSenzaData: [Int: Bool] = [:]
     /// iCloud: istruzioni .AAE e .xmp → la foto (capo dello scatto) accanto a cui vanno in Foto/.metadati.
     var datiDelloScatto: [Int: Int] = [:]
     /// iCloud: i problemi trovati facendo il piano (date illeggibili, album ambigui, foto nascoste…).
@@ -302,16 +305,20 @@ struct Pianificazione {
                 guard let j = j else { continue }
                 let kj = f.sidecar[j]
                 if case .proprio = esito { fotoDelJSON[kj] = k }
-                guard let info = lavoro.infoJSON[kj] else { continue }
+                // il file di dati c'è ma non si legge (rovinato o troppo grande): la data viene dalle altre fonti
+                guard let info = lavoro.infoJSON[kj] else { jsonSenzaData[k] = true; continue }
                 if info.partner { partner.insert(k) }
                 if let ist = info.istanteScatto, ist != 0, let g = Giorno.di(istante: ist, fuso: fuso) {
                     date[k] = DataFoto(giorno: g.testo, fonte: fonte, istante: ist, da: kj + 1)
+                } else {
+                    jsonSenzaData[k] = false
                 }
             }
-            // stesso scatto, stesso nome nella stessa cartella (RAW + JPEG, Live Photo senza abbinamento)
-            let perNome = Dictionary(grouping: f.media, by: { "\(elementi[$0].cartella)/\(Percorsi.radice(elementi[$0].nome))" })
+            // stesso scatto, stesso nome nella stessa cartella (RAW + JPEG, Live Photo senza abbinamento); la cartella è
+            // quella dentro il servizio, così «Takeout/…» e «Takeout 2/…» (zip estratti dal Mac) sono la stessa
+            let perNome = Dictionary(grouping: f.media, by: { "\(lavoro.cartellaNelServizio($0))/\(Percorsi.radice(elementi[$0].nome))" })
             for k in f.media where date[k] == nil {
-                let chiave = "\(elementi[k].cartella)/\(Percorsi.radice(elementi[k].nome))"
+                let chiave = "\(lavoro.cartellaNelServizio(k))/\(Percorsi.radice(elementi[k].nome))"
                 if let c = perNome[chiave]?.first(where: { $0 != k && date[$0] != nil && date[$0]!.fonte != .stessoNome }),
                    let d = date[c] {
                     date[k] = DataFoto(giorno: d.giorno, fonte: .stessoNome, istante: d.istante, da: c + 1)
@@ -414,7 +421,13 @@ struct Pianificazione {
                 motivo = "\(video ? "video" : "foto") con data \(g.esteso), " + Self.descrizione(d.fonte)
             } else {
                 percorso.append(NomiRisultato.senzaData)
-                motivo = "\(video ? "video" : "foto") senza data: niente file di dati con la data di scatto e nessuna data nel nome"
+                // il motivo vero: il file di dati manca, non si legge, oppure si legge ma non ha la data
+                if let illeggibile = jsonSenzaData[k] {
+                    motivo = "\(video ? "video" : "foto") senza data: il file di dati (JSON) abbinato "
+                        + (illeggibile ? "non si legge" : "non ha la data di scatto") + " e nel nome non c'è una data"
+                } else {
+                    motivo = "\(video ? "video" : "foto") senza data: niente file di dati con la data di scatto e nessuna data nel nome"
+                }
             }
             if let s = separata { motivo += "; \(s): la tengo separata dalle altre" }
             percorso.append(e.nome)

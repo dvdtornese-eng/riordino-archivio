@@ -111,7 +111,8 @@ final class AbbinatoreTests: XCTestCase {
             media: [.init(cartella: "Città", nome: "Caffe\u{0300}.jpg")],
             json: [.init(cartella: "Citta\u{0300}", nome: "Caffè.jpg.supplemental-metadata.json", titolo: nil)])
         XCTAssertEqual(r.conDatiPropri, 1)
-        XCTAssertEqual(AbbinatoreGoogle.nomeOriginale("IMG_1-edited(1).jpg"), "IMG_1.jpg")
+        // il «(n)» è quello dell'originale (la copia numerata): si tiene
+        XCTAssertEqual(AbbinatoreGoogle.nomeOriginale("IMG_1-edited(1).jpg"), "IMG_1(1).jpg")
         XCTAssertNil(AbbinatoreGoogle.nomeOriginale("-edited.jpg"))
         XCTAssertEqual(AbbinatoreGoogle.nomeMediaDelJSON("IMG_1.JPG.supplemental-met(2).json"), "IMG_1.JPG")
     }

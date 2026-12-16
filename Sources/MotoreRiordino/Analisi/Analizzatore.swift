@@ -295,6 +295,18 @@ struct Lavoro {
     /// Sottocartella di primo livello dentro il servizio delle foto ("" per i file nella radice del servizio).
     func sottocartellaFoto(_ k: Int) -> String { posti[k].dentro.count > 1 ? posti[k].dentro[0] : "" }
 
+    /// La cartella di un file dentro il suo servizio, senza «Takeout/<servizio>/» davanti: è la stessa in tutte le parti,
+    /// anche quando il Mac ha estratto gli zip in «Takeout», «Takeout 2»… Così una foto e il suo file di dati che stanno
+    /// in parti diverse si abbinano.
+    func cartellaNelServizio(_ k: Int) -> String { posti[k].dentro.dropLast().joined(separator: "/") }
+
+    /// Un file di dati delle foto che non si legge: JSON rotto o più grande di 1 MB (non si legge), che dal nome non è il
+    /// file di dati di un album. Lo si tiene come file di dati di una foto, ma la sua data non si conosce.
+    func datiIlleggibili(_ k: Int) -> Bool {
+        elementi[k].estensione == "json" && infoJSON[k] == nil
+            && !InfoJSON.nomiDatiAlbum.contains(elementi[k].nome.lowercased())
+    }
+
     /// Tipo di ogni sottocartella del servizio Foto, foto e file di dati, abbinamento foto ↔ JSON.
     /// Serve alla scheda e al Pianificatore.
     func classificaFoto(indici: [Int]) -> ClassificazioneFoto {
@@ -320,14 +332,15 @@ struct Lavoro {
             } else if e.estensione == "json" {
                 if let info = infoJSON[k] {
                     if info.sidecar { sidecar.append(k) }
-                } else if !InfoJSON.nomiDatiAlbum.contains(e.nome.lowercased()) {
+                } else if datiIlleggibili(k) {
                     sidecar.append(k)   // illeggibile: dal nome sembra un file di dati
                 }
             }
         }
+        // la cartella dentro il servizio, non quella intera: «Takeout/…» e «Takeout 2/…» sono la stessa cartella
         let risultato = AbbinatoreGoogle.abbina(
-            media: media.map { AbbinatoreGoogle.Media(cartella: elementi[$0].cartella, nome: elementi[$0].nome) },
-            json: sidecar.map { AbbinatoreGoogle.DatiJSON(cartella: elementi[$0].cartella, nome: elementi[$0].nome,
+            media: media.map { AbbinatoreGoogle.Media(cartella: cartellaNelServizio($0), nome: elementi[$0].nome) },
+            json: sidecar.map { AbbinatoreGoogle.DatiJSON(cartella: cartellaNelServizio($0), nome: elementi[$0].nome,
                                                            titolo: infoJSON[$0]?.titolo) })
         return ClassificazioneFoto(tipoDi: tipoDi, media: media, sidecar: sidecar, abbinamento: risultato)
     }
@@ -683,6 +696,17 @@ struct Lavoro {
                          "\(Testo.conta(f.abbinamento.senzaDati, "foto o video non ha", "foto o video non hanno")) il file di dati (JSON): "
                          + "per la data userò le altre fonti (la foto con lo stesso nome, la data nel nome del file); "
                          + "senza nessuna data va in «Senza data».", f.abbinamento.esempiSenzaDati)
+            }
+            // file di dati che non si leggono: la foto c'è e il suo file di dati pure, ma la data non si conosce
+            let illeggibili = elementi.indices.filter { posti[$0].servizio == f.cartella && datiIlleggibili($0) }
+            if !illeggibili.isEmpty {
+                let uno = illeggibili.count == 1
+                aggiungi(.avviso, "dati-illeggibili", illeggibili.count,
+                         "\(Testo.conta(illeggibili.count, "file di dati (JSON) delle foto non si legge", "file di dati (JSON) delle foto non si leggono")) "
+                         + "(per esempio contenuto rovinato o file troppo grande): per la data di quelle foto userò le altre fonti "
+                         + "(la foto con lo stesso nome, la data nel nome del file); senza nessuna data vanno in «Senza data». "
+                         + (uno ? "Il file di dati lo conservo comunque." : "I file di dati li conservo comunque."),
+                         illeggibili.map { elementi[$0].percorsoNFC })
             }
             if f.abbinamento.datiSenzaFoto > 0 {
                 aggiungi(.info, "dati-senza-foto", f.abbinamento.datiSenzaFoto,

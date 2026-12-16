@@ -23,16 +23,19 @@ public struct InfoJSON: Sendable, Equatable {
     static let nomiDatiAlbum: Set<String> = ["metadata.json", "metadati.json", "métadonnées.json", "metadaten.json"]
 
     public static func leggi(_ byte: [UInt8], nomeFile: String) -> InfoJSON? {
-        guard let oggetto = try? JSONSerialization.jsonObject(with: Data(byte)),
-              let d = oggetto as? [String: Any] else { return nil }
+        // prima i byte così come sono; se non vanno, di nuovo con i byte che non sono UTF-8 valido sostituiti da «�»
+        // (succede con titoli scritti in un'altra codifica): un JSON rotto resta rotto e dà nil
+        guard let d = oggetto(byte) ?? oggettoTollerante(byte) else { return nil }
         var info = InfoJSON()
         info.titolo = d["title"] as? String
         let scatto = d["photoTakenTime"] as? [String: Any]
         info.sidecar = scatto != nil || (d["title"] != nil && d["imageViews"] != nil)
         info.album = !info.sidecar && (d["albumData"] != nil
             || (d["title"] != nil && nomiDatiAlbum.contains(Percorsi.nfc(nomeFile).lowercased())))
-        // limiti larghi (circa dall'anno -1200 al 5100): fuori da lì il numero non è una data e non si converte
-        if let ts = scatto?["timestamp"], let secondi = Double("\(ts)"), secondi.isFinite, abs(secondi) < 1e11 {
+        // limiti larghi (circa dall'anno -1200 al 5100): fuori da lì il numero non è una data e non si converte.
+        // Lo 0 (1° gennaio 1970 a mezzanotte, UTC) è il segno di una data che manca, non una data di scatto: senza
+        // data, così la foto non finisce nel 1970 (il Pianificatore scartava già l'istante 0).
+        if let ts = scatto?["timestamp"], let secondi = Double("\(ts)"), secondi.isFinite, secondi != 0, abs(secondi) < 1e11 {
             info.annoScatto = anno(secondi)
             info.istanteScatto = Int64(secondi.rounded(.down))
         }
@@ -42,6 +45,18 @@ public struct InfoJSON: Sendable, Equatable {
         info.archiviato = vero(d["archived"])
         info.cestinato = vero(d["trashed"])
         return info
+    }
+
+    /// L'oggetto JSON del file, se il file è un oggetto JSON valido.
+    static func oggetto(_ byte: [UInt8]) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(byte))) as? [String: Any]
+    }
+
+    /// Seconda prova: i byte che non sono UTF-8 valido diventano «�» e un BOM all'inizio si toglie.
+    static func oggettoTollerante(_ byte: [UInt8]) -> [String: Any]? {
+        var testo = String(decoding: byte, as: UTF8.self)
+        if testo.hasPrefix("\u{FEFF}") { testo.removeFirst() }
+        return oggetto(Array(testo.utf8))
     }
 
     static func vero(_ v: Any?) -> Bool {

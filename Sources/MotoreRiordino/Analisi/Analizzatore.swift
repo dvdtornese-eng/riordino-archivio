@@ -40,6 +40,9 @@ enum NomiGoogle {
         return prima == nil || !(prima!.isASCII && prima!.isNumber)
     }
 
+    /// L'anno di una cartella per anno («Foto del 2023» → 2023).
+    static func anno(_ s: String) -> Int? { eAnno(s) ? Int(s.suffix(4)) : nil }
+
     static func eNomeLocalizzato(servizio: String, sotto: String?) -> Bool {
         if servizioFoto.contains(servizio) || servizioPosta.contains(servizio) || servizioDrive.contains(servizio) { return true }
         guard let s = sotto else { return false }
@@ -694,8 +697,8 @@ struct Lavoro {
             if f.abbinamento.senzaDati > 0 {
                 aggiungi(.info, "foto-senza-dati", f.abbinamento.senzaDati,
                          "\(Testo.conta(f.abbinamento.senzaDati, "foto o video non ha", "foto o video non hanno")) il file di dati (JSON): "
-                         + "per la data userò le altre fonti (la foto con lo stesso nome, la data nel nome del file); "
-                         + "senza nessuna data va in «Senza data».", f.abbinamento.esempiSenzaDati)
+                         + "per la data userò le altre fonti (la foto con lo stesso nome, la data dentro il file o nel suo nome, "
+                         + "l'anno della cartella); senza nessuna data va in «Senza data».", f.abbinamento.esempiSenzaDati)
             }
             // file di dati che non si leggono: la foto c'è e il suo file di dati pure, ma la data non si conosce
             let illeggibili = elementi.indices.filter { posti[$0].servizio == f.cartella && datiIlleggibili($0) }
@@ -704,7 +707,8 @@ struct Lavoro {
                 aggiungi(.avviso, "dati-illeggibili", illeggibili.count,
                          "\(Testo.conta(illeggibili.count, "file di dati (JSON) delle foto non si legge", "file di dati (JSON) delle foto non si leggono")) "
                          + "(per esempio contenuto rovinato o file troppo grande): per la data di quelle foto userò le altre fonti "
-                         + "(la foto con lo stesso nome, la data nel nome del file); senza nessuna data vanno in «Senza data». "
+                         + "(la foto con lo stesso nome, la data dentro il file o nel suo nome, l'anno della cartella); "
+                         + "senza nessuna data vanno in «Senza data». "
                          + (uno ? "Il file di dati lo conservo comunque." : "I file di dati li conservo comunque."),
                          illeggibili.map { elementi[$0].percorsoNFC })
             }
@@ -734,7 +738,7 @@ struct Lavoro {
             if let s = i.senzaRiga, s > 0 {
                 aggiungi(.info, "foto-senza-riga", s,
                          "\(Testo.conta(s, "foto o video non è", "foto o video non sono")) in «Photo Details.csv»: per la data userò "
-                         + "le cartelle anno/mese/giorno o il nome del file; senza nessuna data va in «Senza data».")
+                         + "le cartelle anno/mese/giorno, la data dentro il file o il nome; senza nessuna data va in «Senza data».")
             }
             if let s = i.righeSenzaFile, s > 0 {
                 aggiungi(.info, "righe-senza-file", s,

@@ -48,6 +48,34 @@ public final class LettoreContenuti {
         return risultato
     }
 
+    /// Il file si può leggere a salti (sciolto, o nello zip senza compressione)? Uno compresso solo dall'inizio in avanti.
+    func siLeggeASalti(_ e: Elemento) -> Bool {
+        guard let v = e.voce else { return true }
+        return v.metodo == 0 && !v.cifrata
+    }
+
+    /// Dà a `corpo` i byte dell'elemento da leggere a salti (vedi `siLeggeASalti`): serve per trovare poche informazioni in
+    /// un file grande senza leggerlo tutto. Un byte che non si legge è come se mancasse: chi cerca non trova.
+    func conSalti<T>(_ e: Elemento, _ corpo: (SorgenteByte) -> T) throws -> T {
+        if let a = e.archivio, let v = e.voce {
+            let z = try zip(a)
+            let inizio = try z.inizioDati(v)
+            return corpo(SorgenteByte(dimensione: v.dimensioneCompressa) { da, quanti in
+                (try? z.leggiByte(da: inizio + da, quanti: quanti)) ?? []
+            })
+        }
+        let h = try FileHandle(forReadingFrom: inventario.cartella.appendingPathComponent(e.percorso))
+        defer { try? h.close() }
+        return corpo(SorgenteByte(dimensione: e.dimensione) { da, quanti in
+            let letti = try? senzaAccumulo { () -> [UInt8] in
+                try h.seek(toOffset: da)
+                guard let d = try h.read(upToCount: quanti) else { return [] }
+                return [UInt8](d)
+            }
+            return letti ?? []
+        })
+    }
+
     /// CRC-32 del contenuto (per gli zip è già scritto nell'elenco).
     public func crc(_ e: Elemento) throws -> UInt32 {
         if let c = e.crc { return c }

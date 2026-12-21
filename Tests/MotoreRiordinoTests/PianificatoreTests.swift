@@ -139,16 +139,27 @@ final class PianificatoreTests: XCTestCase {
         XCTAssertTrue(p.daProdurre.allSatisfy { d in !p.file.contains { $0.a == d.a } })
     }
 
-    func testFotoSenzaData() throws {
+    /// Senza JSON, senza data dentro il file e nel nome: resta l'anno della cartella di Google («Foto del 2023»).
+    func testFotoConSoloLAnno() throws {
+        let fine = "Takeout/Google Foto/Foto del 2023/IMG_0062.PNG"
         let p = try piano()
-        let v = try voce(p, "Takeout/Google Foto/Foto del 2023/IMG_0062.PNG")
+        let v = try voce(p, fine)
         XCTAssertEqual(v.destino, .sistemato)
-        XCTAssertEqual(v.a, "Foto/\(NomiRisultato.senzaData)/IMG_0062.PNG")
-        XCTAssertNil(v.data)
-        XCTAssertEqual(p.conti.fotoSenzaData, 1)
-        XCTAssertEqual(codici(p)["foto-senza-data"], .info)
-        // con il JSON o con la data nel nome nessun'altra foto finisce in «Senza data»
-        XCTAssertEqual(p.file.filter { $0.a?.hasPrefix("Foto/Senza data/") == true }.count, 1)
+        XCTAssertEqual(v.a, "Foto/2023/Senza mese/IMG_0062.PNG")
+        XCTAssertEqual(v.data, DataFoto(giorno: "2023", fonte: .cartellaAnno, istante: nil, da: nil))
+        XCTAssertTrue(v.motivo.contains("solo l'anno, il 2023"), v.motivo)
+        XCTAssertEqual(p.conti.fotoSenzaData, 0)
+        XCTAssertNil(codici(p)["foto-senza-data"])
+        XCTAssertEqual(codici(p)["foto-solo-anno"], .info)
+        // nessun'altra foto finisce lì, e nessuna in «Senza data»
+        XCTAssertEqual(p.file.filter { $0.a?.contains("/Senza mese/") == true }.count, 1)
+        XCTAssertFalse(p.file.contains { $0.a?.hasPrefix("Foto/Senza data/") == true })
+        // con lo schema per anno la cartella dell'anno basta
+        var o = opzioni()
+        o.schemaFoto = .anno
+        XCTAssertEqual(try voce(piano("takeout", o), fine).a, "Foto/2023/IMG_0062.PNG")
+        o.schemaFoto = .annoMeseGiorno
+        XCTAssertEqual(try voce(piano("takeout", o), fine).a, "Foto/2023/Senza mese/IMG_0062.PNG")
     }
 
     func testFusoOrarioESchema() throws {
@@ -418,7 +429,7 @@ final class PianificatoreTests: XCTestCase {
         let t = Anteprima.testo(p)
         XCTAssertTrue(t.hasPrefix("Anteprima del riordino\n"))
         XCTAssertTrue(t.contains("Come diventerebbe\n  Foto/  — 54 file"))
-        XCTAssertTrue(t.contains("    Senza data/  — 1 file"))
+        XCTAssertTrue(t.contains("Senza mese/  — 1 file"), t)
         XCTAssertTrue(t.contains("    Album/  — 3 collegamenti"))
         XCTAssertTrue(t.contains("Posta/indice.csv"))
         XCTAssertTrue(t.contains("Nel backup: 74 file, 71 KB una volta estratti."))

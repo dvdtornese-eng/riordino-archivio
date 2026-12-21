@@ -61,10 +61,12 @@ public enum FonteData: String, Codable, Sendable {
     case jsonCompagna = "json-compagna"
     /// JSON di un'altra foto con lo stesso nome nella stessa cartella (RAW + JPEG, stesso scatto).
     case stessoNome = "stesso-nome"
-    /// Data scritta dentro il file: EXIF della foto («DateTimeOriginal»), o data di creazione di un video (box «mvhd»).
+    /// Data scritta dentro il file: EXIF della foto («DateTimeOriginal»), o data di ripresa di un video.
     case dentroIlFile = "dentro-il-file"
     /// Data scritta nel nome del file (IMG_20190714_…, Screenshot_2021-06-15…).
     case nomeFile = "nome-file"
+    /// Google: si sa solo l'anno, quello della sua cartella («Foto del 2019»). `giorno` è solo «AAAA».
+    case cartellaAnno = "cartella-anno"
     /// iCloud: colonna «originalCreationDate» della sua riga di «Photo Details.csv» (in UTC, portata al fuso del piano).
     case csvApple = "csv-apple"
     /// iCloud: le cartelle anno/mese/giorno in cui sta (icloudpd), così come sono scritte.
@@ -74,7 +76,8 @@ public enum FonteData: String, Codable, Sendable {
 }
 
 public struct DataFoto: Codable, Sendable, Equatable {
-    /// Giorno «AAAA-MM-GG» nel fuso orario del piano (per le date del JSON) o così com'è nel nome.
+    /// Giorno «AAAA-MM-GG» nel fuso orario del piano (per le date del JSON) o così com'è nel nome. Solo «AAAA» quando si
+    /// conosce soltanto l'anno (fonte «cartella-anno»).
     public let giorno: String
     public let fonte: FonteData
     /// Istante in secondi Unix (UTC), se la data viene da un JSON o da una data di Apple con il fuso orario.
@@ -82,6 +85,9 @@ public struct DataFoto: Codable, Sendable, Equatable {
     /// Numero (`n`) del file da cui viene la data (il JSON, il CSV di Apple, o la foto compagna); nil se viene dal nome
     /// del file o delle cartelle.
     public let da: Int?
+
+    /// L'anno, se si conosce solo quello.
+    var soloAnno: Int? { fonte == .cartellaAnno ? Int(giorno) : nil }
 }
 
 /// Un file del backup e il suo destino.
@@ -177,6 +183,7 @@ public struct Conti: Codable, Sendable {
     public var risparmiatiDoppioni = ContoFileByte()
     /// File che non si possono leggere (zip con password, compressione sconosciuta): nessuna azione.
     public var illeggibili = 0
+    /// Foto e video senza nessuna data (quelli di cui si sa l'anno non contano).
     public var fotoSenzaData = 0
     public var nomiCambiati = 0
     /// File ignorati dall'inventario (.DS_Store, collegamenti simbolici): non fanno parte del backup.

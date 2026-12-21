@@ -15,8 +15,9 @@
 //      ripetono fra le parti e il nome da solo non basta mai; [DA VERIFICARE] su un export vero che l'elenco stia
 //      accanto alle foto, come nella ricerca (§ A1: «Photos/Photo Details.csv»);
 //   2. le cartelle anno/mese/giorno in cui sta (icloudpd), così come sono scritte;
-//   3. la data nel nome del file (IMG_20190714_…);
-//   4. altrimenti «Foto/Senza data».
+//   3. la data scritta dentro il file (EXIF, data di ripresa del video: DataNelFile.swift);
+//   4. la data nel nome del file (IMG_20190714_…);
+//   5. altrimenti «Foto/Senza data».
 // Lo «stesso scatto» (spec § 8.1: si muovono insieme): la foto, il video della Live Photo, la versione modificata
 // IMG_E…, le istruzioni .AAE e il .xmp, riconosciuti dal nome (ScattoApple) nella stessa cartella dello stesso zip,
 // stanno nella stessa cartella con la data della foto. Se due file con lo stesso nome hanno date lontane più di un
@@ -207,6 +208,9 @@ extension Pianificazione {
             if propria[k] == nil, let g = Self.giornoDalleCartelle(e.percorsoNFC) {
                 propria[k] = DataFoto(giorno: g.testo, fonte: .cartellaGiorno, istante: nil, da: nil)
             }
+            if propria[k] == nil, let t = dataDentroIlFile(k) {
+                propria[k] = DataFoto(giorno: t.giorno.testo, fonte: .dentroIlFile, istante: t.istante, da: nil)
+            }
             if propria[k] == nil, let g = DataNelNome.giorno(e.nome) {
                 propria[k] = DataFoto(giorno: g.testo, fonte: .nomeFile, istante: nil, da: nil)
             }
@@ -366,11 +370,11 @@ extension Pianificazione {
                  + "\(NomiRisultato.preferiti)» (collegamenti, non copie).")
         aggiungi(.avviso, "date-csv-illeggibili", dateIlleggibili,
                  "In «Photo Details.csv» la data di \(Testo.conta(dateIlleggibili.count, "file", "file")) è scritta in un modo che "
-                 + "non conosco: non la indovino, uso le cartelle anno/mese/giorno o la data nel nome del file "
+                 + "non conosco: non la indovino, uso le cartelle anno/mese/giorno, la data dentro il file o quella nel nome "
                  + "(altrimenti «\(NomiRisultato.senzaData)»).")
         aggiungi(.avviso, "date-csv-diverse", dateDiverse,
                  "\(Testo.conta(dateDiverse.count, "file ha", "file hanno")) più righe in «Photo Details.csv» con giorni diversi: "
-                 + "non ne scelgo una a caso, uso le cartelle anno/mese/giorno o la data nel nome del file "
+                 + "non ne scelgo una a caso, uso le cartelle anno/mese/giorno, la data dentro il file o quella nel nome "
                  + "(altrimenti «\(NomiRisultato.senzaData)»).")
         aggiungi(.avviso, "righe-csv-storte", righeStorte,
                  "\(Testo.conta(righeStorte.count, "riga", "righe")) di «Photo Details.csv» " + uno(righeStorte, "ha", "hanno")
@@ -411,7 +415,7 @@ extension Pianificazione {
         } else {
             percorso.append(NomiRisultato.senzaData)
             motivo = "\(video ? "video" : "foto") senza data: nessuna data che si capisca in «Photo Details.csv», "
-                + "nelle cartelle anno/mese/giorno o nel nome del file"
+                + "nelle cartelle anno/mese/giorno, dentro il file o nel suo nome"
         }
         if let s = separata { motivo += "; \(s.motivo): la tengo separata dalle altre" }
         percorso.append(e.nome)

@@ -25,6 +25,12 @@ public enum SchemaFoto: String, Codable, Sendable, CaseIterable {
         case .annoMeseGiorno: return [anno, g.testo]
         }
     }
+
+    /// Le cartelle per una foto di cui si sa solo l'anno: Foto/2019/Senza mese/ (Foto/2019/ se si divide solo per anno).
+    func cartelle(soloAnno a: Int) -> [String] {
+        let anno = String(format: "%04d", a)
+        return self == .anno ? [anno] : [anno, NomiRisultato.senzaMese]
+    }
 }
 
 /// Una regola della vista «Documenti/Per contesto/»: se il nome del file o di una sua cartella contiene
@@ -58,9 +64,9 @@ public struct OpzioniPiano: Sendable {
     public var destinazione: URL?
     public var regoleContesto: [RegolaContesto] = RegolaContesto.predefinite
     public var analisi = OpzioniAnalisi()
-    /// Solo per i conti dello spazio (passo 3): non si leggono i contenuti per cercare i doppioni, così il calcolo
-    /// resta veloce anche con decine di GB. Lo spazio stimato è più alto del vero (i doppioni contano due volte):
-    /// il piano finale, quello che si esegue, cerca i doppioni come sempre.
+    /// Solo per i conti dello spazio (passo 3): non si leggono i contenuti, né per cercare i doppioni né per la data
+    /// scritta dentro le foto, così il calcolo resta veloce anche con decine di GB. Lo spazio stimato è più alto del
+    /// vero (i doppioni contano due volte): il piano finale, quello che si esegue, legge tutto quello che serve.
     public var soloStima = false
     /// Solo per la finestra (passo 5): avanzamento della lettura dei doppioni e richiesta di fermarsi.
     public var controllo: ControlloPiano?
@@ -82,6 +88,8 @@ public enum NomiRisultato {
     public static let daControllare = "Da controllare"
     /// Foto e video senza nessuna data (spec § 7.3: «le metto in Foto/Senza data»); anche i documenti senza data.
     public static let senzaData = "Senza data"
+    /// Dentro la cartella di un anno: le foto di cui si conosce solo l'anno (scelta di Davide: Foto/2019/Senza mese/).
+    public static let senzaMese = "Senza mese"
     public static let metadati = ".metadati"
     public static let album = "Album"
     public static let archivio = "Archivio"

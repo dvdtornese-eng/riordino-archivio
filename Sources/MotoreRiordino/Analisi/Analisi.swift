@@ -153,5 +153,8 @@ public struct OpzioniAnalisi: Sendable {
     public var contaPosta = true
     /// Legge i primi byte delle foto per scoprire le estensioni sbagliate.
     public var tipoVero = true
+    /// Il tipo scelto dall'utente quando quello riconosciuto non è giusto (Google Takeout o iCloud Foto); nil = lo decide il
+    /// programma.
+    public var tipoForzato: TipoBackup?
     public init() {}
 }

@@ -74,6 +74,18 @@ public struct OpzioniPiano: Sendable {
     public init() {}
 }
 
+extension OpzioniPiano {
+    /// Prende le opzioni con cui un riordino è cominciato (`.riordino/esecuzione.json`): per riprenderlo il piano deve
+    /// venire uguale, qualunque cosa sia scelta in quel momento nella finestra o al terminale.
+    public mutating func usa(_ r: OpzioniRegistrate) {
+        schemaFoto = r.schemaFoto
+        if let f = TimeZone(identifier: r.fusoOrario) { fusoOrario = f }
+        nomiCompatibili = r.nomiCompatibili
+        regoleContesto = r.regoleContesto
+        analisi.tipoForzato = r.tipo
+    }
+}
+
 // MARK: - nomi delle cartelle del risultato
 
 /// Nomi delle cartelle che il programma crea nel risultato (spec § 1 e § 8). Sono scelte nostre, non nomi

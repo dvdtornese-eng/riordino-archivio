@@ -152,7 +152,8 @@ struct Pianificazione {
         }
         compatibili = opzioni.nomiCompatibili ?? EsameDestinazione.vuoleNomiCompatibili(destinazione?.tipoVolume)
         let registrate = OpzioniRegistrate(schemaFoto: opzioni.schemaFoto, fusoOrario: opzioni.fusoOrario.identifier,
-                                           nomiCompatibili: compatibili, regoleContesto: opzioni.regoleContesto)
+                                           nomiCompatibili: compatibili, regoleContesto: opzioni.regoleContesto,
+                                           tipo: opzioni.analisi.tipoForzato)
         guard Pianificatore.siRiordina(analisi.riconoscimento) else { return pianoNonPronto(registrate) }
 
         // le stesse fasi per i due tipi: destino di ogni file → doppioni per contenuto → dati accanto alla foto →

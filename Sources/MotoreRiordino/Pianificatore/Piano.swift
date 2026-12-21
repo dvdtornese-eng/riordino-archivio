@@ -234,6 +234,9 @@ public struct OpzioniRegistrate: Codable, Sendable {
     public let fusoOrario: String
     public let nomiCompatibili: Bool
     public let regoleContesto: [RegolaContesto]
+    /// Il tipo di backup scelto dall'utente al posto di quello riconosciuto; nil (e la voce manca nel JSON) se l'ha deciso
+    /// il programma.
+    public var tipo: TipoBackup?
 }
 
 public struct Piano: Codable, Sendable {

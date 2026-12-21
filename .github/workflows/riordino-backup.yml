@@ -573,6 +573,20 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Riconoscimento dei casi meno ordinati, su backup finti
+        run: |
+          set -euo pipefail
+          # cartelle di foto qualsiasi, Google Foto senza «Takeout», parti interrotte, tipo scelto dall'utente:
+          # analisi, anteprima e, in tre casi, copia nuova e annullamento; i backup finti non devono cambiare
+          riordino="$(swift build --show-bin-path)/riordino"
+          python3 -I prove/prova-riconoscimento.py "$riordino" | tee /tmp/riconoscimento.txt
+          {
+            echo "### Riconoscimento dei casi meno ordinati"
+            echo '```'
+            cat /tmp/riconoscimento.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Casella di posta grande, letta a pezzi (build ottimizzata)
         run: |
           set -euo pipefail

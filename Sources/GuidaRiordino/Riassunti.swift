@@ -36,6 +36,7 @@ public enum SchedaBackup {
             totale += "."
         }
         r.append(RigaScheda(simbolo: "shippingbox", titolo: "In totale", testo: totale))
+        r.append(RigaScheda(simbolo: "questionmark.folder", titolo: "Che cos'è", testo: NomeTipo.frase(a.riconoscimento)))
 
         if let g = a.google {
             if let f = g.foto {
@@ -79,6 +80,19 @@ public enum SchedaBackup {
         return r
     }
 
+    /// «Tutti i dettagli»: la scheda del motore, con il nome del tipo che usa la finestra (una cartella di foto
+    /// qualsiasi non è «iCloud Foto»).
+    public static func dettagli(_ a: Analisi) -> String {
+        var testo = Scheda.testo(a)
+        let r = a.riconoscimento
+        guard r.tipo == .iCloudFoto, r.formaICloud == .cartellaFoto || r.formaICloud == .iCloudWeb else { return testo }
+        testo = testo.replacingOccurrences(of: "\nTipo: iCloud Foto. ", with: "\nTipo: \(NomeTipo.di(r)). ")
+        if r.formaICloud == .cartellaFoto {
+            testo = testo.replacingOccurrences(of: "\nFoto di iCloud\n", with: "\nFoto e video\n")
+        }
+        return testo
+    }
+
     /// I problemi da far vedere subito (gravi e avvisi), in parole semplici.
     public static func avvisi(_ a: Analisi) -> [String] {
         a.problemi.filter { $0.gravita != .info }
@@ -97,15 +111,16 @@ public enum SchedaBackup {
 public enum Avvertenze {
     /// Le avvertenze da leggere prima di scrivere la parola. `ripristino` è la cartella dove tornerebbero i file degli
     /// zip tolti (la dice l'anteprima del motore).
-    public static func sulPosto(procedura: Procedura, ripristino: String?) -> [String] {
+    public static func sulPosto(procedura: Procedura, ripristino: String?, forma: FormaICloud? = nil) -> [String] {
         let cartella = ripristino ?? (procedura == .iCloudFoto ? "iCloud ripristinato" : "Takeout ripristinato")
-        let chi = procedura == .iCloudFoto ? "Apple" : "Google"
+        // gli zip di una cartella di foto qualsiasi non vengono da Apple né da Google
+        let da = forma == .cartellaFoto ? "" : " scaricati da " + (procedura == .iCloudFoto ? "Apple" : "Google")
         return [
             "Lavoro direttamente sul tuo backup: i file vengono spostati nella cartella «\(Proposte.nomeSulPosto)», dentro il backup.",
             "Se il lavoro si interrompe (corrente, disco staccato, Mac spento), riprende da dove era rimasto.",
             "Con «Annulla tutto» i file tornano nella disposizione di prima.",
             "Ma gli zip svuotati e tolti non tornano zip: tornano i file che contenevano, identici, nella cartella "
-                + "«\(cartella)». Se ti serve la copia esatta degli zip scaricati da \(chi), scegli «Copia nuova» "
+                + "«\(cartella)». Se ti serve la copia esatta degli zip\(da), scegli «Copia nuova» "
                 + "oppure tieni gli zip anche su un altro disco.",
             "Un difetto del disco durante il lavoro può rovinare i file che si stanno spostando. Con la copia nuova "
                 + "questo rischio non c'è.",
@@ -248,6 +263,12 @@ public struct ContiFinali: Sendable {
         destinazione.appendingPathComponent(Recinto.cartellaLavoro).appendingPathComponent("rapporto.txt")
     }
 
+    /// Quello che apre «Apri il rapporto»: la pagina nella cartella del risultato, se c'è; altrimenti il testo.
+    public var rapportoDaAprire: URL {
+        let pagina = destinazione.appendingPathComponent(RapportoHTML.nomeFile)
+        return FileManager.default.fileExists(atPath: pagina.path) ? pagina : rapporto
+    }
+
     public var righePrimaDopo: [String] {
         ["Prima: \(Testo.conta(prima.file, "file", "file")), \(Testo.byte(prima.byte)).",
          "Dopo: \(Testo.conta(dopo.file, "file", "file")), \(Testo.byte(dopo.byte))."]
@@ -315,6 +336,32 @@ public struct ContiFinali: Sendable {
     static func daControllare(_ voci: [EsitoVoce]) -> [FileDaControllare] {
         voci.filter { $0.esito == .daControllare || $0.destino == .nonRiconosciuto }
             .map { FileDaControllare(percorso: $0.a ?? $0.da, motivo: $0.motivo ?? "") }
+    }
+}
+
+// MARK: - riprova questi
+
+public enum Riprova {
+    /// Quante cose non riuscite il motore rifà rilanciando lo stesso lavoro: i file con un errore o non ancora fatti,
+    /// i file della posta e, sul posto, gli zip rimasti per un controllo non tornato o non ancora svuotati. I doppioni
+    /// seguono il file tenuto e i file che il programma non sa dove mettere sono già al loro posto: non si contano.
+    /// 0 se il lavoro non è «da controllare».
+    public static func quanti(_ e: EsitoLavoro) -> Int {
+        switch e {
+        case .copia(let r):
+            guard r.stato == .daControllare else { return 0 }
+            return file(r.file) + (r.posta?.prodottiDaControllare.count ?? 0)
+        case .sulPosto(let r):
+            guard r.stato == .daControllare else { return 0 }
+            let zip = r.zip.filter { ($0.esito == .resta && $0.controllato) || $0.esito == .daFare }.count
+            return file(r.file) + (r.posta?.prodottiDaControllare.count ?? 0) + zip
+        case .annullamento, .inPausa, .errore:
+            return 0
+        }
+    }
+
+    static func file(_ voci: [EsitoVoce]) -> Int {
+        voci.filter { ($0.esito == .daControllare || $0.esito == .nonFatto) && $0.destino != .doppione }.count
     }
 }
 

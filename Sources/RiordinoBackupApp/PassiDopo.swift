@@ -1,6 +1,7 @@
 // PassiDopo.swift
-// I passi 4-7: dove va il risultato, l'anteprima (albero e conti), il lavoro con avanzamento e pausa, la fine con i
-// conti prima/dopo, i file da controllare, «Apri la cartella», «Apri il rapporto» e «Annulla tutto».
+// I passi 4-7: dove va il risultato (con le opzioni), l'anteprima (albero e conti), il lavoro con avanzamento e pausa,
+// la fine con i conti prima/dopo, i file da controllare («Riprova questi»), «Apri la cartella», «Apri il rapporto»,
+// «Accetto il risultato» e «Annulla tutto».
 // Nessun bottone cancella il backup: «Annulla tutto» toglie solo quello che il programma ha scritto (copia nuova) o
 // rimette i file dove erano (sul posto), e chiede conferma dopo aver mostrato cosa farà.
 
@@ -44,7 +45,139 @@ struct PassoDestinazione: View {
                 }
                 Text("Il backup non si tocca: si legge soltanto.").font(.callout).foregroundStyle(.secondary)
             }
+            RiquadroOpzioni()
         }
+    }
+}
+
+/// Le opzioni, chiuse in partenza: come dividere le foto e le parole di «Per contesto». Quando si riprende un lavoro
+/// si vedono quelle di allora, con il perché non si cambiano.
+struct RiquadroOpzioni: View {
+    @EnvironmentObject private var modello: ModelloGuida
+
+    var body: some View {
+        let s = modello.stato
+        if let r = s.opzioniBloccate {
+            Avviso(tipo: .info, testo: "In questa cartella c'è un riordino già cominciato: per finirlo valgono le opzioni di "
+                   + "allora (cambiandole, i file andrebbero in posti diversi).",
+                   righe: Scelte.descrizione(r, conDocumenti: s.conDocumenti))
+        } else {
+            Riquadro {
+                DisclosureGroup("Opzioni", isExpanded: $modello.opzioniAperte) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        SceltaSchema()
+                        if s.conDocumenti { ParoleContesto() }
+                    }
+                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .disabled(modello.occupato != nil)
+                }
+            }
+        }
+    }
+}
+
+/// Come dividere le foto, con un esempio di cartella per ogni scelta.
+struct SceltaSchema: View {
+    @EnvironmentObject private var modello: ModelloGuida
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Come dividere le foto").font(.headline).accessibilityAddTraits(.isHeader)
+            Picker("Come dividere le foto", selection: Binding(get: { modello.stato.scelte.schemaFoto }, set: { nuovo in
+                var scelte = modello.stato.scelte
+                scelte.schemaFoto = nuovo
+                modello.cambiaScelte(scelte)
+            })) {
+                ForEach(SchemaFoto.allCases, id: \.self) { schema in
+                    Text("\(TestiSchema.nome(schema)): «\(TestiSchema.esempio(schema))»").tag(schema)
+                }
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            .accessibilityLabel("Come dividere le foto")
+        }
+    }
+}
+
+/// L'elenco delle cartelle di «Per contesto», con le loro parole: si modifica, si aggiunge, si toglie, si ripristina.
+struct ParoleContesto: View {
+    @EnvironmentObject private var modello: ModelloGuida
+
+    private var spiegazione: String {
+        let dove: String = "\(NomiRisultato.documenti)/\(NomiRisultato.perContesto)"
+        return "Se il nome di un documento, o di una sua cartella, contiene una di queste parole, il documento compare "
+            + "anche in «\(dove)», nella cartella indicata. A sinistra la cartella, a destra le parole separate da virgola."
+    }
+
+    var body: some View {
+        let scelte = modello.stato.scelte
+        let avvisi = scelte.pulite.avvisi
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Documenti per contesto").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(spiegazione)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(scelte.regole) { regola in
+                RigaRegola(id: regola.id)
+            }
+            HStack {
+                Button("Aggiungi una cartella") {
+                    var nuove = modello.stato.scelte
+                    nuove.regole.append(RegolaScritta())
+                    modello.cambiaScelte(nuove)
+                }
+                Button("Ripristina") {
+                    var nuove = modello.stato.scelte
+                    nuove.regole = RegolaScritta.predefinite
+                    modello.cambiaScelte(nuove)
+                }
+                .disabled(scelte.regoleDiPartenza)
+                .accessibilityHint("Rimette le cartelle e le parole di partenza")
+            }
+            if !avvisi.isEmpty { Avviso(tipo: .attenzione, testo: "Da sistemare:", righe: avvisi) }
+        }
+    }
+}
+
+struct RigaRegola: View {
+    @EnvironmentObject private var modello: ModelloGuida
+    let id: UUID
+
+    private var regola: RegolaScritta? { modello.stato.scelte.regole.first { $0.id == id } }
+
+    var body: some View {
+        let nome = regola?.cartella ?? ""
+        HStack(spacing: 8) {
+            TextField("Cartella", text: Binding(get: { regola?.cartella ?? "" }, set: { nuovo in
+                cambia { $0.cartella = nuovo }
+            }))
+            .frame(width: 170)
+            .accessibilityLabel("Nome della cartella")
+            TextField("Parole, separate da virgola", text: Binding(get: { regola?.parole ?? "" }, set: { nuovo in
+                cambia { $0.parole = nuovo }
+            }))
+            .accessibilityLabel("Parole della cartella \(nome), separate da virgola")
+            Button {
+                var scelte = modello.stato.scelte
+                scelte.regole.removeAll { $0.id == id }
+                modello.cambiaScelte(scelte)
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Togli la cartella \(nome)")
+        }
+        .textFieldStyle(.roundedBorder)
+        .autocorrectionDisabled()
+    }
+
+    private func cambia(_ modifica: (inout RegolaScritta) -> Void) {
+        var scelte = modello.stato.scelte
+        guard let i = scelte.regole.firstIndex(where: { $0.id == id }) else { return }
+        modifica(&scelte.regole[i])
+        modello.cambiaScelte(scelte)
     }
 }
 
@@ -73,6 +206,9 @@ struct PassoAnteprima: View {
                     ForEach(Array(Albero.conti(p).enumerated()), id: \.offset) { _, riga in
                         Text(riga).fixedSize(horizontal: false, vertical: true)
                     }
+                    Text("Foto divise: \(TestiSchema.nome(p.opzioni.schemaFoto)). Per cambiare le opzioni torna indietro.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if s.modo == .copiaNuova {
                         Text(p.spazio.spiegazione).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     } else if let spazio = s.conti?.spazioSulPosto {
@@ -149,12 +285,11 @@ struct PassoLavoro: View {
                 if let a = s.avviso {
                     Avviso(tipo: .attenzione, testo: a)
                 } else {
-                    Avviso(tipo: .info, testo: "In pausa. Premi «Riprendi» per continuare da dove eri rimasto: i file già "
-                           + "fatti non si rifanno.")
+                    Avviso(tipo: .info, testo: s.testoAttesa)
                 }
-                if s.modo == .sulPosto && s.compito == nil {
-                    Text("Il programma è stato chiuso a metà del riordino sul posto: per continuare a lavorare dentro il "
-                         + "backup serve di nuovo la parola.")
+                // riprovando, il campo resta anche dopo aver scritto la parola: si vede che va bene
+                if s.modo == .sulPosto && (s.compito == nil || s.riprovaInAttesa) {
+                    Text(s.testoParolaDiNuovo)
                         .fixedSize(horizontal: false, vertical: true)
                     ParolaDiConsenso()
                 }
@@ -220,7 +355,7 @@ struct PassoFine: View {
                 Avviso(tipo: r.va ? .fatto : .attenzione, testo: r.titolo, righe: r.righe)
                 Text("Il backup non è stato cancellato.").foregroundStyle(.secondary)
             case .nessuno:
-                if let conti = contiFinali {
+                if let conti = modello.stato.contiFinali {
                     Conti(conti: conti)
                     annulla
                 }
@@ -229,14 +364,6 @@ struct PassoFine: View {
                 // così la domanda e i due bottoni si vedono subito, senza scorrere.
                 annulla
             }
-        }
-    }
-
-    private var contiFinali: ContiFinali? {
-        switch modello.stato.esito {
-        case .copia(let r)?: return ContiFinali.da(r)
-        case .sulPosto(let r)?: return ContiFinali.da(r)
-        default: return nil
         }
     }
 
@@ -289,13 +416,41 @@ struct Conti: View {
                 Image(systemName: "arrow.right").font(.title2).foregroundStyle(.secondary).accessibilityHidden(true)
                 Numero(titolo: "Dopo", file: conti.dopo.file, byte: conti.dopo.byte)
             }
-            // I due bottoni principali subito sotto i numeri, prima dei dettagli: si vedono senza scorrere.
+            // I bottoni principali subito sotto i numeri, prima dei dettagli: si vedono senza scorrere.
             HStack(spacing: 12) {
                 Button("Apri la cartella") { modello.apriCartella() }
                     .buttonStyle(.borderedProminent)
-                Button("Apri il rapporto") { modello.apriRapporto(conti.rapporto) }
+                Button("Apri il rapporto") { modello.apriRapporto(conti.rapportoDaAprire) }
+                if modello.stato.puoAccettare {
+                    Button("Accetto il risultato") { modello.chiediAccettazione() }
+                        .disabled(modello.chiedeAccettazione || modello.occupato != nil)
+                }
             }
             .controlSize(.large)
+            if let a = modello.stato.avviso { Avviso(tipo: .problema, testo: a) }
+            if let ora = modello.stato.accettato {
+                Avviso(tipo: .fatto, testo: TestiAccettazione.accettato(ora))
+            } else if modello.chiedeAccettazione {
+                Riquadro(titolo: "Accetti il risultato?") {
+                    Text(TestiAccettazione.spiegazione).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Sì, accetto") { modello.confermaAccettazione() }
+                        Button("Non ancora") { modello.lasciaStareAccettazione() }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+            }
+            if modello.stato.puoRiprovare {
+                Riquadro(titolo: "Qualcosa non è riuscito (\(Testo.numero(modello.stato.daRiprovare)))") {
+                    Text("Il programma può rifare solo quello che non è riuscito, nella stessa cartella, senza mai scrivere "
+                         + "sopra un file che c'è già. Se il motivo è qualcosa che puoi sistemare (disco, file aperto, "
+                         + "cartella al posto di un file), sistemalo prima.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Riprova questi") { modello.riprova() }
+                        .disabled(modello.occupato != nil)
+                        .accessibilityHint("Rilancia il lavoro sulla stessa cartella per i soli file non riusciti")
+                }
+            }
             Riquadro {
                 if conti.doppioni.file > 0 {
                     RigaConSimbolo(simbolo: "square.on.square", titolo: "Doppioni tenuti una volta sola",

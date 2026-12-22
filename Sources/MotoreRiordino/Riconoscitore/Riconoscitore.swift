@@ -38,7 +38,7 @@ public enum FormaICloud: String, Codable, Sendable {
     case cartellaFoto = "cartella-di-foto"
 
     /// Le cartelle le ha fatte l'utente (o l'app Foto con i suoi album): i loro nomi dicono qualcosa delle foto.
-    var conCartelleDellUtente: Bool { self == .cartellaFoto || self == .esportazioneFoto }
+    var conCartelleDellUtente: Bool { self == .cartellaFoto || self == .esportazioneFoto || self == .iCloudWeb }
 }
 
 public struct Segnale: Codable, Sendable, Equatable {

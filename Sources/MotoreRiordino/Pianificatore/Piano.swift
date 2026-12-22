@@ -65,11 +65,11 @@ public enum FonteData: String, Codable, Sendable {
     case dentroIlFile = "dentro-il-file"
     /// Data scritta nel nome del file (IMG_20190714_…, Screenshot_2021-06-15…).
     case nomeFile = "nome-file"
-    /// Google: si sa solo l'anno, quello della sua cartella («Foto del 2019»). `giorno` è solo «AAAA».
+    /// Si sa solo l'anno, quello della sua cartella («Foto del 2019», «Sardegna 2019»). `giorno` è solo «AAAA».
     case cartellaAnno = "cartella-anno"
     /// iCloud: colonna «originalCreationDate» della sua riga di «Photo Details.csv» (in UTC, portata al fuso del piano).
     case csvApple = "csv-apple"
-    /// iCloud: le cartelle anno/mese/giorno in cui sta (icloudpd), così come sono scritte.
+    /// Le cartelle in cui sta: anno/mese/giorno di icloudpd, o una con il giorno nel nome («2019-07-14 Mare»).
     case cartellaGiorno = "cartella-giorno"
     /// iCloud: la data dell'altro file dello stesso scatto (Live Photo, versione modificata): restano insieme.
     case stessoScatto = "stesso-scatto"

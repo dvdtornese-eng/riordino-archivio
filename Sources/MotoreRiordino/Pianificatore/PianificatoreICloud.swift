@@ -7,7 +7,8 @@
 // due è «mista» e si rifiuta prima di arrivare qui.
 //
 // Forme gestite: la copia scaricata da privacy.apple.com (zip «iCloud Photos Part N of M», anche già estratti),
-// le cartelle di icloudpd (AAAA/MM/GG) e l'esportazione dall'app Foto. La libreria di Foto del Mac no (spec § 16).
+// le cartelle di icloudpd (AAAA/MM/GG), le foto scaricate da iCloud.com («iCloud Photos.zip»), l'esportazione dall'app
+// Foto e una cartella di foto e video qualsiasi. La libreria di Foto del Mac no (spec § 16).
 //
 // La data di ogni foto o video (spec § 8.1, nell'ordine):
 //   1. la sua riga di «Photo Details.csv» (colonna originalCreationDate, in UTC, portata al fuso del piano). La riga
@@ -17,7 +18,10 @@
 //   2. le cartelle anno/mese/giorno in cui sta (icloudpd), così come sono scritte;
 //   3. la data scritta dentro il file (EXIF, data di ripresa del video: DataNelFile.swift);
 //   4. la data nel nome del file (IMG_20190714_…);
-//   5. altrimenti «Foto/Senza data».
+//   5. senza gli elenchi di Apple né le cartelle di icloudpd: la data scritta nel nome delle cartelle (CartelleUtente), il
+//      giorno o almeno l'anno («Foto/2019/Senza mese»). Se il file dice solo quando è stato creato e l'anno della cartella
+//      è un altro, vale la cartella;
+//   6. altrimenti «Foto/Senza data».
 // Lo «stesso scatto» (spec § 8.1: si muovono insieme): la foto, il video della Live Photo, la versione modificata
 // IMG_E…, le istruzioni .AAE e il .xmp, riconosciuti dal nome (ScattoApple) nella stessa cartella dello stesso zip,
 // stanno nella stessa cartella con la data della foto. Se due file con lo stesso nome hanno date lontane più di un
@@ -29,7 +33,8 @@
 //   Foto/Non più su iCloud: mai mescolati con le altre, senza viste negli album né fra le preferite;
 // - gli album di Apple (Albums/*.csv) sono viste in Foto/Album/<album>/; le preferite in Foto/Album/Preferiti/;
 //   i ricordi (Memories/*.csv) non diventano viste;
-// - gli elenchi CSV di Apple, le .AAE e i .xmp si conservano in Foto/.metadati (D6: le foto restano intatte).
+// - gli elenchi CSV di Apple, le .AAE e i .xmp si conservano in Foto/.metadati (D6: le foto restano intatte);
+// - senza gli elenchi di Apple, le cartelle con un nome che dice qualcosa diventano viste in Foto/Album.
 
 import Foundation
 
@@ -106,9 +111,17 @@ extension Pianificazione {
     /// elenchi con lo stesso nome di parti diverse non si confondono; nessuna cartella in più se lo zip la ha già dentro.
     func cartellaDellaParte(_ e: Elemento) -> [String] {
         guard let a = e.archivio else { return [] }
-        let parte = Percorsi.nfc(Percorsi.radice(Percorsi.nome(lavoro.inventario.archivi[a].nome)))
+        let parte = nomeDelloZip(a)
         return Percorsi.componenti(e.percorsoNFC).first == parte ? [] : [parte]
     }
+
+    /// Il nome di uno zip senza «.zip»; per una parte scaricata a metà, il nome della parte.
+    func nomeDelloZip(_ a: Int) -> String {
+        Percorsi.nfc(Percorsi.radice(SequenzaParti.nomeCompleto(Percorsi.nome(lavoro.inventario.archivi[a].nome))))
+    }
+
+    /// Non ci sono gli elenchi di Apple: contano i nomi delle cartelle (CartelleUtente).
+    var conCartelleDellUtente: Bool { analisi.riconoscimento.formaICloud?.conCartelleDellUtente == true }
 
     /// Il giorno delle cartelle anno/mese/giorno (icloudpd) in cui sta il file, se ci sono e il giorno esiste.
     static func giornoDalleCartelle(_ percorso: String) -> Giorno? {
@@ -148,6 +161,7 @@ extension Pianificazione {
         for k in apple where elementi[k].estensione == "csv" {
             let e = elementi[k]
             guard let b = lavoro.primiByte[k] else {
+                if conCartelleDellUtente { continue }   // è un file dell'utente, non un elenco di Apple
                 elenchi[k] = .altro
                 nonLetti.append(da(e))
                 continue
@@ -181,7 +195,7 @@ extension Pianificazione {
                 album.append((k, Percorsi.nfc(Percorsi.radice(e.nome)), voci))
             } else if cartella == NomiApple.ricordi, LettoreCSV.colonneAlbum.contains(prima) {
                 elenchi[k] = .ricordi
-            } else {
+            } else if !conCartelleDellUtente {
                 elenchi[k] = .altro
             }
         }
@@ -192,8 +206,21 @@ extension Pianificazione {
         var rigaDi: [Int: RigaApple] = [:]
         var dateIlleggibili: [String] = []
         var dateDiverse: [String] = []
+        // quello che dicono le cartelle dell'utente, una volta per cartella
+        var detto: [LuogoApple: (data: DataFoto?, album: String?)] = [:]
+        if conCartelleDellUtente {
+            for k in media {
+                let e = elementi[k]
+                let luogo = LuogoApple(archivio: e.archivio, cartella: e.cartella)
+                if detto[luogo] != nil { continue }
+                let cartelle = Array(Percorsi.componenti(e.percorsoNFC).dropLast())
+                let zip: String? = e.archivio.map { nomeDelloZip($0) }
+                detto[luogo] = (data: CartelleUtente.data(cartelle, zip: zip), album: CartelleUtente.album(cartelle, zip: zip))
+            }
+        }
         for k in media {
             let e = elementi[k]
+            let dataCartella: DataFoto? = detto[LuogoApple(archivio: e.archivio, cartella: e.cartella)]?.data
             if let r = righe[LuogoApple(archivio: e.archivio, cartella: e.cartella)]?[e.nome] {
                 rigaDi[k] = r
                 let giorni = Set(r.date.compactMap { $0.giorno(fuso: fuso)?.testo })
@@ -209,11 +236,15 @@ extension Pianificazione {
                 propria[k] = DataFoto(giorno: g.testo, fonte: .cartellaGiorno, istante: nil, da: nil)
             }
             if propria[k] == nil, let t = dataDentroIlFile(k) {
-                propria[k] = DataFoto(giorno: t.giorno.testo, fonte: .dentroIlFile, istante: t.istante, da: nil)
+                // un file che dice solo quando è stato creato, in una cartella di un altro anno: è la data di una copia
+                var vale = true
+                if !t.sicura, let d = dataCartella, let anno = Int(d.giorno.prefix(4)) { vale = Self.concorda(t.giorno, anno: anno) }
+                if vale { propria[k] = DataFoto(giorno: t.giorno.testo, fonte: .dentroIlFile, istante: t.istante, da: nil) }
             }
             if propria[k] == nil, let g = DataNelNome.giorno(e.nome) {
                 propria[k] = DataFoto(giorno: g.testo, fonte: .nomeFile, istante: nil, da: nil)
             }
+            if propria[k] == nil { propria[k] = dataCartella }
         }
 
         // --- 3. lo stesso scatto: insieme, con la data della foto (il capo: l'originale, la foto prima del video)
@@ -236,14 +267,18 @@ extension Pianificazione {
             let membri = gruppi[chiave]!.sorted(by: primaNelloScatto)
             let capo = membri[0]
             capoDelGruppo[chiave] = capo
-            // la data di riferimento: quella del capo; se non ce l'ha, quella del primo che ne ha una
-            let riferimento = membri.first { propria[$0] != nil }
+            // la data di riferimento: quella del capo; se non ce l'ha, quella del primo che ne ha una. Un giorno vale più di
+            // un anno solo
+            let conGiorno: Int? = membri.first(where: { propria[$0] != nil && propria[$0]!.soloAnno == nil })
+            let riferimento: Int? = conGiorno ?? membri.first(where: { propria[$0] != nil })
             for m in membri {
                 capoDi[m] = capo
                 guard let r = riferimento, let dr = propria[r] else { continue }   // nessuna data: insieme in «Senza data»
                 if let dm = propria[m] {
                     if dm.giorno == dr.giorno { data[m] = dm; continue }
-                    if let d = Self.distanzaInGiorni(dm.giorno, dr.giorno), d <= 1 {
+                    if dm.soloAnno != nil {
+                        // di questo si sa solo l'anno della cartella: prende il giorno dell'altro
+                    } else if let d = Self.distanzaInGiorni(dm.giorno, dr.giorno), d <= 1 {
                         // la Live Photo a cavallo della mezzanotte: il video segue la foto
                         insiemeConAltraData.append(da(elementi[m]))
                     } else {
@@ -295,6 +330,14 @@ extension Pianificazione {
             }
         }
 
+        // senza gli elenchi di Apple gli album sono le cartelle dell'utente
+        for k in media {
+            guard let nome = detto[LuogoApple(archivio: elementi[k].archivio, cartella: elementi[k].cartella)]?.album else { continue }
+            let capo = capoDi[k]!
+            if (albumDelCapo[capo] ?? []).contains(where: { $0.album == nome }) { continue }
+            albumDelCapo[capo, default: []].append(VistaAlbum(album: nome, motivo: "nel backup stava nella cartella «\(nome)»"))
+        }
+
         // --- 5. le istruzioni .AAE e i .xmp: con il loro scatto, se c'è nella stessa cartella dello stesso zip
         for k in apple where ["aae", "xmp"].contains(elementi[k].estensione) {
             if let capo = capoDelGruppo[chiaveScatto(k)] { datiDelloScatto[k] = capo }
@@ -341,7 +384,8 @@ extension Pianificazione {
             } else {
                 p = Proposta(categoria: .altroFoto, destino: .nonRiconosciuto,
                              percorso: [NomiRisultato.daControllare] + Percorsi.componenti(e.percorsoNFC),
-                             motivo: "è nella copia di iCloud Foto ma non è né una foto, né un video, né un file di dati di Apple: "
+                             motivo: conCartelleDellUtente ? "non è né una foto né un video: lo metto da parte"
+                                : "è nella copia di iCloud Foto ma non è né una foto, né un video, né un file di dati di Apple: "
                                 + "lo metto da parte")
             }
             p.origine = (cartellaDellaParte(e) + [e.percorsoNFC]).joined(separator: "/")
@@ -402,7 +446,8 @@ extension Pianificazione {
         problemiICloud = problemi
     }
 
-    /// Foto o video di Apple: Foto/[separata/]AAAA/AAAA-MM/nome, oppure Foto/[separata/]Senza data/nome.
+    /// Foto o video di Apple: Foto/[separata/]AAAA/AAAA-MM/nome; con il solo anno Foto/[separata/]AAAA/Senza mese/nome;
+    /// senza data Foto/[separata/]Senza data/nome.
     func propostaMediaApple(_ k: Int, data: DataFoto?, separata: SeparazioneApple?, viste: [VistaAlbum]) -> Proposta {
         let e = elementi[k]
         let video = TipiFile.eVideo(e.estensione)
@@ -412,10 +457,15 @@ extension Pianificazione {
         if let d = data, let g = Giorno(testo: d.giorno) {
             percorso += opzioni.schemaFoto.cartelle(g)
             motivo = "\(video ? "video" : "foto") con data \(g.esteso), " + Self.descrizione(d.fonte)
+        } else if let anno = data?.soloAnno {
+            percorso += opzioni.schemaFoto.cartelle(soloAnno: anno)
+            motivo = "\(video ? "video" : "foto") di cui si sa solo l'anno, il \(anno), " + Self.descrizione(.cartellaAnno)
+                + ": non c'è una data né dentro il file né nel suo nome"
         } else {
             percorso.append(NomiRisultato.senzaData)
-            motivo = "\(video ? "video" : "foto") senza data: nessuna data che si capisca in «Photo Details.csv», "
-                + "nelle cartelle anno/mese/giorno, dentro il file o nel suo nome"
+            let dove = conCartelleDellUtente ? "dentro il file, nel suo nome o in quelli delle cartelle in cui stava"
+                : "in «Photo Details.csv», nelle cartelle anno/mese/giorno, dentro il file o nel suo nome"
+            motivo = "\(video ? "video" : "foto") senza data: nessuna data che si capisca " + dove
         }
         if let s = separata { motivo += "; \(s.motivo): la tengo separata dalle altre" }
         percorso.append(e.nome)

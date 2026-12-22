@@ -102,7 +102,7 @@ public enum Scheda {
     static func nomeTipo(_ r: Riconoscimento) -> String {
         switch r.tipo {
         case .googleTakeout: return "Google Takeout"
-        case .iCloudFoto: return "iCloud Foto"
+        case .iCloudFoto: return r.formaICloud == .cartellaFoto ? "cartella di foto e video" : "iCloud Foto"
         case .misto: return "misto (Google e Apple insieme)"
         case .sconosciuto: return "non riconosciuto"
         case .vuoto: return "nessun backup"
@@ -167,14 +167,15 @@ public enum Scheda {
             r.append("")
         }
         if g.fileFuoriTakeout > 0 {
-            r.append("Fuori dalla cartella «Takeout»: \(Testo.conta(g.fileFuoriTakeout, "file", "file")).")
+            r.append((g.senzaTakeout ? "Fuori dai servizi di Google: " : "Fuori dalla cartella «Takeout»: ")
+                     + "\(Testo.conta(g.fileFuoriTakeout, "file", "file")).")
             r.append("")
         }
         return r
     }
 
     static func sezioneICloud(_ i: RiepilogoICloud, forma: FormaICloud?) -> [String] {
-        var r: [String] = ["Foto di iCloud"]
+        var r: [String] = [forma == .cartellaFoto ? "Foto e video" : "Foto di iCloud"]
         var riga = "  \(Testo.numero(i.immagini)) foto e \(Testo.numero(i.video)) video"
         if let anni = Testo.anni(i.annoDa, i.annoA) { riga += ", \(anni)" }
         r.append(riga + ".")

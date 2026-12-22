@@ -1,7 +1,8 @@
 // RegoleICloud.swift
 // Le regole del Pianificatore per le copie di iCloud Foto (spec § 6.2 e § 8.1; ricerca-icloud-e-sicurezza.md § A1-A5)
 // che non dipendono dai file: le date di «Photo Details.csv», lo «stesso scatto» (Live Photo, versione modificata,
-// istruzioni .AAE, .xmp di icloudpd), i nomi delle cartelle di Apple e di icloudpd.
+// istruzioni .AAE, .xmp di icloudpd), i nomi delle cartelle di Apple e di icloudpd, e quello che dicono i nomi delle
+// cartelle dell'utente quando gli elenchi di Apple non ci sono.
 
 import Foundation
 
@@ -223,5 +224,115 @@ public enum ScattoApple {
             if !resto.isEmpty, resto.allSatisfy({ $0.isASCII && $0.isNumber }) { return String(resto) }
         }
         return nil
+    }
+}
+
+/// Quello che dicono i nomi delle cartelle quando non ci sono gli elenchi di Apple: una cartella di foto qualsiasi,
+/// l'esportazione dall'app Foto (che fa una cartella per ogni album o momento), gli zip di iCloud.com.
+/// [PROPOSTA] da far confermare a Davide: «Vacanze/Sardegna 2019» diventa l'album «Vacanze – Sardegna 2019», e l'anno (o il
+/// giorno) scritto nel nome vale per le foto che non hanno una data propria.
+enum CartelleUtente {
+    /// Nomi che non dicono niente delle foto: li danno il telefono, la fotocamera, il computer. In minuscolo.
+    static let generiche: Set<String> = [
+        "dcim", "camera", "camera roll", "camera uploads", "rullino", "rullino foto", "photos", "photo", "foto", "fotografie",
+        "all photos", "tutte le foto", "immagini", "immagine", "images", "image", "pictures", "picture", "video", "videos",
+        "filmati", "movies", "media", "originals", "originali", "file", "files", "backup", "copia", "download", "downloads",
+        "scaricati", "desktop", "scrivania", "documenti", "documents", "google foto", "google photos", "foto google",
+        "libreria", "library", "recenti", "recents", "varie", "nuova cartella", "cartella senza titolo", "untitled folder",
+        "new folder",
+    ]
+
+    /// Parole che possono stare in un nome fatto solo di una data («Foto del 2019», «14 luglio 2019»).
+    static let paroleDiData: Set<String> = [
+        "del", "di", "dal", "da", "al", "of", "from", "to", "the", "anno", "year", "mese", "month", "giorno", "day",
+        "foto", "photo", "photos", "video", "videos", "immagini", "images",
+    ]
+
+    /// Parole di un nome che parla della copia, non delle foto: l'anno che c'è accanto è quello della copia.
+    static let paroleDiCopia: Set<String> = [
+        "backup", "copia", "copy", "export", "exported", "esportazione", "esportate", "esportati", "download", "downloads",
+        "scaricate", "scaricati", "takeout", "icloud",
+    ]
+
+    /// Il nome lo ha dato un servizio (iCloud.com, privacy.apple.com, Takeout, Google Drive) allo zip o alla cartella: non è
+    /// un album, e la data che c'è scritta è quella dello scaricamento.
+    static func datoDaUnServizio(_ nome: String) -> Bool {
+        let n = nome.lowercased()
+        if n.hasPrefix("drive-download-") || n.hasPrefix("takeout-") || NomiGoogle.eRadiceTakeout(nome) { return true }
+        if SequenzaParti.eNomeICloudWeb(nome) || SequenzaParti.eCartellaICloud(nome) { return true }
+        // Google Drive aggiunge al nome l'ora dello scaricamento: «Vacanze-20240105T101112Z-001»
+        return n.range(of: "-[0-9]{8}t[0-9]{6}z(-|$)", options: .regularExpression) != nil
+    }
+
+    /// Le parole di un nome, in minuscolo.
+    static func parole(_ nome: String) -> [String] {
+        nome.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+
+    static func soloCifre(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isASCII && $0.isNumber } }
+
+    /// Cartelle delle fotocamere: «100APPLE», «101CANON», «100_PANA» (tre cifre e cinque lettere maiuscole o cifre) e
+    /// «202307_a» (anno e mese).
+    static func dellaFotocamera(_ nome: String) -> Bool {
+        let c = Array(nome)
+        guard c.count == 8, soloCifre(String(c[0..<3])) else { return false }
+        if soloCifre(String(c[0..<6])) && c[6] == "_" { return true }
+        if c[3].isNumber && (nome.hasPrefix("19") || nome.hasPrefix("20")) { return false }   // «2019MARE»: è un anno
+        return c[3...].allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber || $0 == "_") }
+    }
+
+    /// Il nome dice solo una data («2019», «2019-07», «07 - Luglio», «Foto del 2019») o che è una copia («Foto esportate»)?
+    static func soloDataOCopia(_ nome: String) -> Bool {
+        parole(nome).allSatisfy { p in
+            soloCifre(p) || paroleDiData.contains(p) || paroleDiCopia.contains(p) || DataApple.settimana.contains(p)
+                || DataApple.mesi[p] != nil
+        }
+    }
+
+    /// Il nome dell'album: le cartelle che dicono qualcosa, dalla più esterna («Vacanze – Sardegna 2019»).
+    /// `zip`: il nome dello zip in cui sta il file (senza «.zip»); una cartella dentro con lo stesso nome non si ripete.
+    static func album(_ cartelle: [String], zip: String?) -> String? {
+        var nomi: [String] = []
+        for c in (zip.map { [$0] } ?? []) + cartelle {
+            let nome = c.trimmingCharacters(in: .whitespaces)
+            if nome.isEmpty || nome.hasPrefix(".") || generiche.contains(nome.lowercased()) { continue }
+            if datoDaUnServizio(nome) || dellaFotocamera(nome) || soloDataOCopia(nome) || nomi.last == nome { continue }
+            nomi.append(nome)
+        }
+        return nomi.isEmpty ? nil : nomi.joined(separator: " – ")
+    }
+
+    /// La data scritta nei nomi delle cartelle, dalla più vicina al file: il giorno («2019-07-14 Mare», «Roma, 14 luglio 2019»),
+    /// o almeno l'anno («2019», «Sardegna 2019»). Del nome dello zip vale solo l'anno: il giorno di solito è quello della copia.
+    static func data(_ cartelle: [String], zip: String?) -> DataFoto? {
+        for nome in cartelle.reversed() where !datoDaUnServizio(nome) && !parlaDiUnaCopia(nome) {
+            if let g = giorno(nome) { return DataFoto(giorno: g.testo, fonte: .cartellaGiorno, istante: nil, da: nil) }
+            if let a = anno(nome) { return dataConAnno(a) }
+        }
+        if let z = zip, !datoDaUnServizio(z), !parlaDiUnaCopia(z), let a = anno(z) { return dataConAnno(a) }
+        return nil
+    }
+
+    static func dataConAnno(_ a: Int) -> DataFoto {
+        DataFoto(giorno: String(format: "%04d", a), fonte: .cartellaAnno, istante: nil, da: nil)
+    }
+
+    static func parlaDiUnaCopia(_ nome: String) -> Bool { parole(nome).contains(where: { paroleDiCopia.contains($0) }) }
+
+    static func giorno(_ nome: String) -> Giorno? {
+        // DataNelNome toglie l'estensione: una cartella non ce l'ha, e «2019.07.14» perderebbe il giorno
+        if let g = DataNelNome.giorno(nome + ".cartella") { return g }
+        if let d = DataApple.leggi(nome) { return d.giorno }
+        // l'app Foto mette davanti il luogo: «Roma, 14 luglio 2019»
+        guard let virgola = nome.firstIndex(of: ",") else { return nil }
+        return DataApple.leggi(String(nome[nome.index(after: virgola)...]))?.giorno
+    }
+
+    /// L'anno, se nel nome ce n'è uno solo e sta all'inizio o alla fine («2019», «2019 Mare», «Sardegna 2019»).
+    static func anno(_ nome: String) -> Int? {
+        let p = parole(nome)
+        let anni = p.filter { $0.count == 4 && soloCifre($0) && ($0.hasPrefix("19") || $0.hasPrefix("20")) }
+        guard anni.count == 1, let a = anni.first, p.first == a || p.last == a else { return nil }
+        return Int(a)
     }
 }

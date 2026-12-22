@@ -1,12 +1,12 @@
 // main.swift — comando di riga «riordino».
 //
-//   riordino analizza <cartella> [--json]
-//   riordino anteprima <cartella> [--destinazione <cartella>] [--json]
+//   riordino analizza <cartella> [--tipo google|icloud] [--json]
+//   riordino anteprima <cartella> [--destinazione <cartella>] [--json] [--tipo google|icloud]
 //                      [--schema anno|anno-mese|anno-mese-giorno] [--fuso <fuso orario>] [--nomi-compatibili]
 //   riordino copia <cartella> --destinazione <cartella> [--json]
-//                  [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
+//                  [--tipo …] [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
 //   riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
-//                     [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
+//                     [--tipo …] [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
 //   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json] [--prova <N>]
 //
 // «analizza» stampa la scheda «Cosa c'è nel tuo backup»; «anteprima» stampa il piano del riordino
@@ -15,6 +15,8 @@
 // «copia» esegue il piano in modalità «copia nuova» (spec § 9.1): scrive il risultato SOLO nella destinazione
 // (vuota o nuova), con il registro e il rapporto in <destinazione>/.riordino/. Il backup si legge soltanto.
 // Rilanciato sulla stessa destinazione riprende da dove era rimasto (senza opzioni usa quelle registrate).
+// --tipo dice che backup è, quando il riconoscimento non è giusto o non riesce («icloud» vale anche per una cartella di
+// foto qualsiasi): la scelta si registra con le altre opzioni.
 // --prova <N> (solo per le prove, non è nell'aiuto): scrive N file e si ferma a metà del successivo, come se
 // mancasse la corrente; esce con 6 e lascia il registro e il temporaneo come li lascerebbe un'interruzione vera.
 // «annulla» toglie dalla destinazione quello che ci ha scritto la copia nuova (spec § 4.2), leggendo il registro:
@@ -30,8 +32,9 @@
 // RIORDINA non tocca nulla ed esce con 1. «annulla» sulla stessa destinazione rimette nel backup i file spostati
 // e quelli degli zip tolti (in «Takeout ripristinato», o «iCloud ripristinato» per una copia di iCloud Foto, come
 // cartelle: gli zip tolti non tornano zip).
-// Dal passo 8 tutti i comandi valgono anche per le copie di iCloud Foto (privacy.apple.com, icloudpd, esportazione
-// dall'app Foto): stesse fasi, stesso registro, stessa verifica, stesso annullamento.
+// Dal passo 8 tutti i comandi valgono anche per le copie di iCloud Foto (privacy.apple.com, icloudpd, iCloud.com,
+// esportazione dall'app Foto) e per una cartella di foto e video qualsiasi: stesse fasi, stesso registro, stessa
+// verifica, stesso annullamento.
 //
 // Codici di uscita (gli stessi per tutti i comandi, dove hanno senso):
 //   0  tutto bene: backup riconosciuto (analizza); piano pronto (anteprima); copia finita e verificata (copia);
@@ -66,14 +69,18 @@ let aiuto = """
 Riordino Backup — analisi, anteprima, copia nuova e riordino sul posto.
 
 Uso:
-  riordino analizza <cartella> [--json]
+  riordino analizza <cartella> [--tipo google | icloud] [--json]
   riordino anteprima <cartella> [--destinazione <cartella>] [--json]
   riordino copia <cartella> --destinazione <cartella> [--json]
   riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json]
 
-  <cartella>        la cartella con il backup (zip di Google Takeout o copia di iCloud Foto)
+  <cartella>        la cartella con il backup (zip di Google Takeout, copia di iCloud Foto, o una cartella
+                    di foto e video)
   --json            scrive il risultato in JSON invece che in parole
+  --tipo google | icloud
+                    dici tu che backup è, se il tipo riconosciuto non è giusto (per tutti i comandi tranne
+                    annulla); icloud vale anche per una cartella di foto e video qualsiasi
   --destinazione    dove va il risultato. Con anteprima la leggo soltanto (spazio libero, se è
                     vuota; può anche non esistere ancora). Con copia ci scrivo il risultato:
                     deve essere vuota, o non esistere ancora, o contenere la copia da riprendere
@@ -149,6 +156,16 @@ func valore(di nome: String, in argomenti: inout [String]) -> String? {
     return v
 }
 
+/// Toglie dagli argomenti «--tipo google|icloud»: il tipo di backup scelto dall'utente.
+func tipoIndicato(in argomenti: inout [String]) -> TipoBackup? {
+    guard let t = valore(di: "--tipo", in: &argomenti) else { return nil }
+    switch t.lowercased() {
+    case "google": return .googleTakeout
+    case "icloud": return .iCloudFoto
+    default: esci("Tipo sconosciuto «\(t)»: scegli fra google e icloud.", codice: 1)
+    }
+}
+
 var argomenti = Array(CommandLine.arguments.dropFirst())
 if argomenti.isEmpty || argomenti.contains("-h") || argomenti.contains("--help") || argomenti.first == "aiuto" {
     print(aiuto)
@@ -164,12 +181,14 @@ argomenti.removeAll { $0 == "--json" }
 // MARK: - analizza
 
 if comando == "analizza" {
+    var opzioniAnalisi = OpzioniAnalisi()
+    opzioniAnalisi.tipoForzato = tipoIndicato(in: &argomenti)
     guard argomenti.count == 1, !argomenti[0].hasPrefix("--") else {
         esci("Indica una sola cartella. Esempio: riordino analizza ~/Downloads/Takeout", codice: 1)
     }
     let analisi: Analisi
     do {
-        analisi = try Analizzatore.analizza(cartella: percorso(argomenti[0]))
+        analisi = try Analizzatore.analizza(cartella: percorso(argomenti[0]), opzioni: opzioniAnalisi)
     } catch {
         esci("\(error)", codice: 1)
     }
@@ -219,6 +238,8 @@ if comando == "annulla" {
 // MARK: - anteprima e copia
 
 var opzioni = OpzioniPiano()
+let tipoScelto = tipoIndicato(in: &argomenti)
+opzioni.analisi.tipoForzato = tipoScelto
 if let d = valore(di: "--destinazione", in: &argomenti) { opzioni.destinazione = percorso(d) }
 let schemaIndicato = valore(di: "--schema", in: &argomenti)
 if let s = schemaIndicato {
@@ -233,6 +254,15 @@ if let f = fusoIndicato {
         esci("Fuso orario sconosciuto «\(f)». Esempio: Europe/Rome.", codice: 1)
     }
     opzioni.fusoOrario = fuso
+}
+/// Le opzioni della prima volta, tranne quelle indicate in questo comando.
+func riprendi(_ registrate: OpzioniRegistrate) {
+    let indicate = opzioni
+    opzioni.usa(registrate)
+    if schemaIndicato != nil { opzioni.schemaFoto = indicate.schemaFoto }
+    if fusoIndicato != nil { opzioni.fusoOrario = indicate.fusoOrario }
+    if indicate.nomiCompatibili != nil { opzioni.nomiCompatibili = indicate.nomiCompatibili }
+    if tipoScelto != nil { opzioni.analisi.tipoForzato = tipoScelto }
 }
 if argomenti.contains("--nomi-compatibili") {
     opzioni.nomiCompatibili = true
@@ -278,10 +308,7 @@ if comando == "sulposto" {
     }
     // ripresa: le opzioni non indicate sono quelle registrate la prima volta (il piano è quello salvato)
     if let iniziata = Esecutore.esecuzioneIniziata(destinazione: destinazione), iniziata.modalita == SulPosto.modalita {
-        if schemaIndicato == nil { opzioni.schemaFoto = iniziata.opzioni.schemaFoto }
-        if fusoIndicato == nil, let f = TimeZone(identifier: iniziata.opzioni.fusoOrario) { opzioni.fusoOrario = f }
-        if opzioni.nomiCompatibili == nil { opzioni.nomiCompatibili = iniziata.opzioni.nomiCompatibili }
-        opzioni.regoleContesto = iniziata.opzioni.regoleContesto
+        riprendi(iniziata.opzioni)
         if (LetturaRegistro.leggi(destinazione: destinazione)?.annullamenti ?? 0) == 0 {
             FileHandle.standardError.write(Data("Riprendo il riordino sul posto cominciato il \(iniziata.inizio) (UTC).\n".utf8))
         }
@@ -328,10 +355,7 @@ guard let destinazione = opzioni.destinazione else {
 }
 // ripresa: le opzioni non indicate sono quelle registrate la prima volta (il piano deve essere lo stesso)
 if let iniziata = Esecutore.esecuzioneIniziata(destinazione: destinazione) {
-    if schemaIndicato == nil { opzioni.schemaFoto = iniziata.opzioni.schemaFoto }
-    if fusoIndicato == nil, let f = TimeZone(identifier: iniziata.opzioni.fusoOrario) { opzioni.fusoOrario = f }
-    if opzioni.nomiCompatibili == nil { opzioni.nomiCompatibili = iniziata.opzioni.nomiCompatibili }
-    opzioni.regoleContesto = iniziata.opzioni.regoleContesto
+    riprendi(iniziata.opzioni)
     if (LetturaRegistro.leggi(destinazione: destinazione)?.annullamenti ?? 0) == 0 {
         FileHandle.standardError.write(Data("Riprendo la copia cominciata il \(iniziata.inizio) (UTC).\n".utf8))
     }

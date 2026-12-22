@@ -7,6 +7,7 @@
 // Si pianificano Google Takeout (Foto, Posta, Drive, Documenti, Altro) e le copie di iCloud Foto (passo 8,
 // PianificatoreICloud.swift): le due procedure passano dalle stesse fasi (destino di ogni file → doppioni per contenuto →
 // dati accanto alla foto → nomi → viste → conti) e non si mescolano mai (una cartella mista si rifiuta).
+// Una cartella di foto e video qualsiasi segue la stessa strada di iCloud Foto, con le sole date dei file.
 // La libreria di Foto del Mac (.photoslibrary) non si apre: il piano dice come esportarla.
 
 import Foundation
@@ -365,7 +366,8 @@ struct Pianificazione {
             if !posto.sottoTakeout {
                 p = Proposta(categoria: .fuoriTakeout, destino: .nonRiconosciuto,
                              percorso: [NomiRisultato.daControllare] + Percorsi.componenti(e.percorsoNFC),
-                             motivo: "è fuori dalla cartella «Takeout»: non so a che servizio appartiene, lo metto da parte")
+                             motivo: (lavoro.senzaTakeout ? "non sta con le foto, la posta o gli altri file di Google"
+                                      : "è fuori dalla cartella «Takeout»") + ": non so a che servizio appartiene, lo metto da parte")
             } else if let s = posto.servizio {
                 if s == servizi.foto, let f = foto {
                     p = propostaFoto(k, f: f, date: date, partner: partner)
@@ -505,9 +507,9 @@ struct Pianificazione {
         case .stessoNome: return "presa dalla foto con lo stesso nome nella stessa cartella (stesso scatto, per esempio RAW + JPEG)"
         case .dentroIlFile: return "scritta dentro il file (l'EXIF di una foto, la data di ripresa di un video)"
         case .nomeFile: return "scritta nel nome del file"
-        case .cartellaAnno: return "preso dalla cartella dell'anno in cui la teneva Google Foto"
+        case .cartellaAnno: return "preso dal nome della cartella in cui stava"
         case .csvApple: return "presa dalla sua riga di «Photo Details.csv» (originalCreationDate, in UTC)"
-        case .cartellaGiorno: return "presa dalle cartelle anno/mese/giorno in cui stava (come le scrive icloudpd)"
+        case .cartellaGiorno: return "presa dai nomi delle cartelle in cui stava"
         case .stessoScatto: return "presa dall'altro file dello stesso scatto (Live Photo o versione modificata): restano insieme"
         }
     }
@@ -733,7 +735,7 @@ struct Pianificazione {
         }
     }
 
-    /// Un giorno va d'accordo con l'anno di una cartella di Google? Google conta gli anni in UTC: la notte di capodanno il
+    /// Un giorno va d'accordo con l'anno di una cartella? Google conta gli anni delle sue in UTC: la notte di capodanno il
     /// giorno può essere dell'anno accanto.
     static func concorda(_ g: Giorno, anno: Int) -> Bool {
         g.anno == anno || (g.anno == anno - 1 && g.mese == 12 && g.giorno == 31)
@@ -1005,7 +1007,7 @@ struct Pianificazione {
             let dove = opzioni.schemaFoto == .anno ? "nella cartella dell'anno"
                 : "in «\(NomiRisultato.senzaMese)», dentro la cartella dell'anno"
             aggiungi(.info, "foto-solo-anno", soloAnno.count,
-                     "Di \(Testo.conta(soloAnno.count, "foto o video si sa", "foto o video si sa")) solo l'anno, dalla cartella di Google Foto: "
+                     "Di \(Testo.conta(soloAnno.count, "foto o video si sa", "foto o video si sa")) solo l'anno, dal nome della cartella: "
                      + (soloAnno.count == 1 ? "lo metto " : "li metto ") + dove + ".", soloAnno.map(\.da))
         }
         let doppioni = c.perDestino[TipoDestino.doppione.rawValue]?.file ?? 0

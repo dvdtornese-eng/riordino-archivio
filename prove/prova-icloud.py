@@ -14,6 +14,8 @@
 #      l'annullamento rimette ogni file degli zip in «iCloud ripristinato/<parte>/<percorso>», identico; i file
 #      sciolti si spostano (stesso numero di file) e con l'annullamento il backup torna identico;
 #   4. l'archivio finto non cambia mai, nemmeno di un byte.
+# In più «RAPPORTO.html» (con controlla-rapporto.py): c'è dopo la copia e il riordino sul posto, riporta
+# l'accettazione dopo «accetta» e non c'è più dopo l'annullamento.
 # Lavora in una cartella temporanea, che toglie alla fine se tutto è andato bene.
 import collections
 import hashlib
@@ -73,15 +75,22 @@ def impronta(base, fuori=None, numeri=False):
     return r
 
 
+def controlla_rapporto(dest, *accettato):
+    """«RAPPORTO.html» del risultato, controllato da controlla-rapporto.py (accanto a questo file)."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "controlla-rapporto.py")
+    subprocess.run([sys.executable, "-I", script, dest, *accettato], check=True)
+
+
 def albero(dest):
-    """I file del risultato fuori da .riordino, senza Viste.html (nomina la cartella): percorso → SHA-256."""
+    """I file del risultato fuori da .riordino, senza Viste.html (nomina la cartella) e RAPPORTO.html (racconta il
+    giro): percorso → SHA-256."""
     r = {}
     for radice, cartelle, file in os.walk(dest):
         if radice == dest and ".riordino" in cartelle:
             cartelle.remove(".riordino")
         for nome in file:
             relativo = nfc(os.path.relpath(os.path.join(radice, nome), dest))
-            if relativo != "Viste.html":
+            if relativo not in ("Viste.html", "RAPPORTO.html"):
                 r[relativo] = sha(os.path.join(radice, nome))
     return r
 
@@ -183,6 +192,8 @@ assert os.path.isfile(os.path.join(intera, "Viste.html"))
 print("Copia ok: %d file scritti, ognuno identico al suo originale nello zip; %d viste%s." % (
     len(scritti), len(piano["viste"]), " (cloni)" if mac else " nell'indice"))
 
+controlla_rapporto(intera)
+
 ripresa = os.path.join(lavoro, "copia-ripresa")
 esegui(6, "copia", icloud, "--destinazione", ripresa, "--fuso", FUSO, "--prova", "5")
 r = esegui(0, "copia", icloud, "--destinazione", ripresa)
@@ -194,13 +205,20 @@ assert albero(estratta) == risultato, "la cartella estratta dà un risultato div
 esegui(0, "copia", os.path.join(archivio, "icloudpd"), "--destinazione", os.path.join(lavoro, "copia-icloudpd"), "--fuso", FUSO)
 print("Copia interrotta e ripresa = copia intera = copia della cartella estratta.")
 
+a = esegui(0, "accetta", "--destinazione", intera)
+assert a["nelRapporto"] is True, a
+controlla_rapporto(intera, a["accettato"])
+assert esegui(0, "accetta", "--destinazione", intera)["accettato"] == a["accettato"], "accettare due volte cambia l'ora"
+assert albero(intera) == risultato, "accettare ha cambiato i file del risultato"
+
 prima = impronta(intera)
 r = esegui(0, "annulla", "--destinazione", intera)
 assert r["stato"] == "anteprima" and impronta(intera) == prima, "l'anteprima dell'annullamento ha cambiato qualcosa"
 r = esegui(0, "annulla", "--destinazione", intera, "--si")
 assert r["stato"] == "completo", r["spiegazione"]
 assert os.listdir(intera) == [".riordino"], os.listdir(intera)
-print("Annullamento della copia ok: resta solo .riordino.")
+esegui(1, "accetta", "--destinazione", intera)
+print("Annullamento della copia ok: resta solo .riordino, e non c'è più niente da accettare.")
 
 # 3. sul posto ------------------------------------------------------------------------------------------------
 b = os.path.join(lavoro, "sulposto-zip")
@@ -221,6 +239,10 @@ if mac:
     assert r["rinomina"] == "rename-excl", r["rinomina"]
 assert os.listdir(b) == ["Riordinato"], os.listdir(b)
 assert albero(dest) == risultato, "il riordino sul posto dà un risultato diverso dalla copia nuova"
+controlla_rapporto(dest)
+a = esegui(0, "accetta", "--destinazione", dest)
+assert a["nelRapporto"] is True, a
+controlla_rapporto(dest, a["accettato"])
 print("Sul posto ok: %d file estratti e verificati, 3 zip tolti con il consenso, risultato = copia nuova." % len(scritti))
 
 prima = impronta(b)

@@ -875,3 +875,97 @@ public final class Recinto {
         }
     }
 }
+
+// MARK: - la pagina del rapporto («RAPPORTO.html»)
+
+extension Recinto {
+
+    /// Che cosa c'è al posto di «RAPPORTO.html»: niente, la pagina del programma, o qualcos'altro.
+    enum StatoPagina {
+        case assente
+        case nostra
+        case altrui
+    }
+
+    /// Solo lettura. «Nostra» vuol dire identica all'ultima pagina scritta dal programma (o a quella di prima, se
+    /// un'interruzione è caduta fra le due scritture).
+    func statoRapportoHTML() throws -> StatoPagina {
+        switch try tipo([RapportoHTML.nomeFile]) {
+        case .nessuna: return .assente
+        case .cartella, .altro: return .altrui
+        case .file: break
+        }
+        guard let scritte = improntePagina() else { return .altrui }
+        let sha = try impronta([RapportoHTML.nomeFile]).sha256
+        return sha == scritte.sha256 || sha == scritte.precedente ? .nostra : .altrui
+    }
+
+    /// Le impronte salvate, o nil se il programma non ha mai scritto la pagina (o il dato non si legge).
+    func improntePagina() -> ImprontePagina? {
+        var dati: [UInt8] = []
+        do {
+            try leggi([Recinto.cartellaLavoro, RapportoHTML.datoImpronta]) { dati.append(contentsOf: $0) }
+        } catch {
+            return nil
+        }
+        return try? JSONDecoder().decode(ImprontePagina.self, from: Data(dati))
+    }
+
+    /// Scrive la pagina del rapporto alla radice del risultato. È il solo file fuori da «.riordino» che il programma
+    /// riscrive, e solo se quello che c'è è esattamente l'ultimo scritto da lui: una pagina cambiata dall'utente, o
+    /// un file suo con lo stesso nome, resta com'è e si restituisce falso.
+    func scriviRapportoHTML(_ byte: [UInt8]) throws -> Bool {
+        let prima = try statoRapportoHTML()
+        if prima == .altrui { return false }
+        var calcolo = CalcoloImpronta()
+        calcolo.aggiungi(byte)
+        var vecchia: String?
+        if prima == .nostra { vecchia = try impronta([RapportoHTML.nomeFile]).sha256 }
+        // l'impronta si salva PRIMA della pagina: dopo un'interruzione si riconoscono sia la vecchia sia quella nuova
+        let codificatore = JSONEncoder()
+        codificatore.outputFormatting = [.sortedKeys]
+        let impronte = ImprontePagina(sha256: calcolo.fine().sha256, precedente: vecchia)
+        try scriviDatoDiLavoro(RapportoHTML.datoImpronta, [UInt8](try codificatore.encode(impronte)), sostituisci: true)
+
+        // il temporaneo nasce in «.riordino»: un resto di un'interruzione non sta fra i file dell'utente
+        let parte = Recinto.prefissoTemporaneo + "rapporto-html"
+        try togliTemporaneo(cartella: [Recinto.cartellaLavoro], nome: parte)
+        let lavoro = try apriCartella([Recinto.cartellaLavoro], crea: true)
+        let fd = openat(lavoro.fd, parte, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { throw ErroreRecinto.sistema("creo «\(Recinto.cartellaLavoro)/\(parte)»", errno) }
+        do {
+            try Recinto.scriviTutto(fd, byte)
+            try Recinto.scarica(fd)
+        } catch {
+            close(fd)
+            _ = Recinto.togliNome(lavoro.fd, parte, cartellaVuota: false)   // il temporaneo è nostro
+            throw error
+        }
+        close(fd)
+        var messa = false
+        defer {
+            if !messa { _ = Recinto.togliNome(lavoro.fd, parte, cartellaVuota: false) }
+        }
+        let cartellaRadice = try apriCartella([], crea: false)
+        // ricontrollo subito prima di dare il nome: nel frattempo il file può essere cambiato
+        switch try statoRapportoHTML() {
+        case .altrui:
+            return false
+        case .assente:
+            do {
+                try rinominaEsclusiva(lavoro.fd, parte, cartellaRadice.fd, RapportoHTML.nomeFile)
+            } catch ErroreRecinto.esisteGia(_) {
+                return false
+            }
+        case .nostra:
+            // la sola rinomina che prende il posto di un file fuori da «.riordino»: la pagina è del programma
+            if renameat(lavoro.fd, parte, cartellaRadice.fd, RapportoHTML.nomeFile) != 0 {
+                let e = errno
+                throw ErroreRecinto.sistema("salvo «\(RapportoHTML.nomeFile)»", e)
+            }
+        }
+        messa = true
+        try Recinto.scaricaCartella(cartellaRadice.fd)
+        return true
+    }
+}

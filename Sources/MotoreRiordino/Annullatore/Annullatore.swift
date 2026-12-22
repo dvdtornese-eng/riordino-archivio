@@ -226,7 +226,25 @@ final class LavoroAnnullamento {
             }
         }
         try cartelle()
+        togliPagina()
         guarda()
+    }
+
+    /// «RAPPORTO.html» parla di un risultato che non c'è più: se è ancora quello scritto dal programma si toglie, se
+    /// l'utente l'ha cambiato resta (e si dice). Non entra nei conti. In anteprima non si fa nulla.
+    private func togliPagina() {
+        guard let r = registro else { return }
+        do {
+            if try recinto.togliRapportoHTML(registro: r) { return }
+            if recinto.improntePagina() != nil, try recinto.statoRapportoHTML() == .altrui {
+                problemi.append(Problema(gravita: .avviso, codice: "rapporto-html-cambiato", messaggio:
+                    "«\(RapportoHTML.nomeFile)» è stato cambiato dopo che il programma l'ha scritto: resta dov'è.",
+                    quanti: 1))
+            }
+        } catch {
+            problemi.append(Problema(gravita: .avviso, codice: "rapporto-html-rimasto", messaggio:
+                "Non sono riuscito a togliere «\(RapportoHTML.nomeFile)»: \(Self.motivo(error))", quanti: 1))
+        }
     }
 
     /// Un'operazione del registro è stata controllata (tolta, rimessa o lasciata con il motivo): avanti di uno.
@@ -524,7 +542,9 @@ final class LavoroAnnullamento {
 
     /// Guarda la destinazione (fuori da `.riordino/`): i file che il programma non ha scritto restano e si elencano.
     private func guarda() {
-        let nostri = Set(lettura.scritti.keys.map(Percorsi.nfc)).union(lettura.temporanei.map(Percorsi.nfc))
+        var nostri = Set(lettura.scritti.keys.map(Percorsi.nfc)).union(lettura.temporanei.map(Percorsi.nfc))
+        // la pagina del rapporto del programma (in anteprima c'è ancora) non è un file dell'utente
+        if case .nostra? = try? recinto.statoRapportoHTML() { nostri.insert(RapportoHTML.nomeFile) }
         guard let giro = FileManager.default.enumerator(atPath: recinto.radice.path) else { return }
         while let relativo = giro.nextObject() as? String {
             if relativo == Recinto.cartellaLavoro { giro.skipDescendants(); continue }

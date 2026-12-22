@@ -2,7 +2,7 @@
 // Il RAPPORTO della copia nuova (spec § 11): per ogni file del piano il destino compiuto o l'errore spiegato,
 // i conti prima e dopo (file e byte) con il perché di ogni differenza, le viste, i file trovati in più.
 // Si scrive in `<destinazione>/.riordino/rapporto.json` e, in parole, in `.riordino/rapporto.txt`.
-// `RAPPORTO.html` alla radice del risultato, con l'accettazione (§ 12), arriva in un passo successivo.
+// La pagina `RAPPORTO.html` alla radice del risultato, con l'accettazione (§ 12), sta in RapportoHTML.swift.
 
 import Foundation
 
@@ -74,6 +74,29 @@ public struct DifferenzaByte: Codable, Sendable, Equatable {
     public let byte: Int64
 }
 
+/// Un file che il rapporto mostra con il suo perché: un nome cambiato, o un file messo in «Da controllare».
+public struct VoceSpiegata: Codable, Sendable, Equatable {
+    public let da: String
+    public let a: String
+    public let perche: String
+
+    /// I file che nel risultato hanno un nome (o una cartella) diverso da quello di prima.
+    static func nomiCambiati(_ piano: Piano) -> [VoceSpiegata] {
+        piano.file.compactMap { v -> VoceSpiegata? in
+            guard let a = v.a, let perche = v.nomeCambiato else { return nil }
+            return VoceSpiegata(da: v.da, a: a, perche: perche)
+        }
+    }
+
+    /// I file che il programma non sa dove mettere.
+    static func messiDaParte(_ piano: Piano) -> [VoceSpiegata] {
+        piano.file.compactMap { v -> VoceSpiegata? in
+            guard v.destino == .nonRiconosciuto, let a = v.a else { return nil }
+            return VoceSpiegata(da: v.da, a: a, perche: v.motivo)
+        }
+    }
+}
+
 public struct ContiCopia: Codable, Sendable {
     /// Prima: i file del backup e i loro byte una volta estratti.
     public var prima = ContoFileByte()
@@ -129,6 +152,9 @@ public struct RapportoCopia: Codable, Sendable {
     public var fileEstranei: [String] = []
     /// Temporanei «.riordino-parte-…» rimasti (dopo una copia finita non ce ne devono essere).
     public var temporaneiRimasti: [String] = []
+    /// Nomi cambiati e file messi in «Da controllare», con il perché (per «RAPPORTO.html»).
+    public var nomiCambiati: [VoceSpiegata]?
+    public var messiDaParte: [VoceSpiegata]?
     public var righeRegistro = 0
     /// Righe del registro che non si leggono (di solito l'ultima, tagliata da un'interruzione).
     public var righeIlleggibili = 0

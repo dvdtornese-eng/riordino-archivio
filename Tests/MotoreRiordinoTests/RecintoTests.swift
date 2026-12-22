@@ -312,9 +312,10 @@ final class RecintoTests: XCTestCase {
         XCTAssertGreaterThan(controllati, 1000)
         // una sola chiamata che toglie un nome dal disco in tutto il motore (dentro togliNome)
         XCTAssertEqual(chiamateUnlinkat, 1)
-        // le chiamate che danno un nome nuovo: le tre strade della rinomina esclusiva e la rinomina del temporaneo
-        // appena scritto (sempre nella stessa cartella, sempre nel Recinto)
-        XCTAssertEqual(chiamateRinomina, 4)
+        // le chiamate che danno un nome nuovo: le tre strade della rinomina esclusiva, la rinomina del temporaneo di un
+        // dato di lavoro (sempre nella stessa cartella) e quella di «RAPPORTO.html», la sola che prende il posto di un
+        // file fuori da «.riordino», e solo se è l'ultima pagina scritta dal programma (sempre nel Recinto)
+        XCTAssertEqual(chiamateRinomina, 5)
         // ogni porta è usata (la prova vede le chiamate) e il consenso nasce in un punto solo
         XCTAssertEqual(usiPorte["ConsensoRegistrato("], 1)
         XCTAssertEqual(usiPorte["togliZipSvuotato"], 1)

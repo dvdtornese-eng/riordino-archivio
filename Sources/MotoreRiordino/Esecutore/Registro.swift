@@ -36,6 +36,8 @@
 //   {"a":"Takeout/…/IMG.JPG","fase":"rimetti","n":7,"t":"…"} → {"fase":"rimesso","n":7,…}   un file che torna nel backup
 //   {"a":"Takeout ripristinato/…","fase":"ricrea","n":28,"parte":"…","sha256":"…"} → «ricreato»   un doppione rifatto
 // `a` delle righe «rimetti» e «ricrea» è un percorso NEL BACKUP (non nel risultato).
+// Quando la persona ha controllato il risultato e l'ha accettato (Accettazione.swift):
+//   {"esecuzione":"…","fase":"accettato","t":"…"}       vale finché non comincia un altro giro o un annullamento
 //
 // Portare sul disco: la riga «intento» subito (F_FULLFSYNC sul Mac), «fatto» insieme a «verificato» (una sola
 // volta per file). Così: se c'è «verificato», il file era già intero sul disco; se c'è solo «intento», alla ripresa
@@ -75,6 +77,8 @@ public enum FaseRegistro: String, Codable, Sendable {
     case ricrea
     /// Il doppione è stato rifatto e verificato.
     case ricreato
+    /// La persona ha controllato il risultato e l'ha accettato: non cambia nulla nei file.
+    case accettato
 }
 
 public struct RigaRegistro: Codable, Sendable, Equatable {
@@ -362,7 +366,7 @@ public struct LetturaRegistro: Sendable {
             s.ricreaInSospeso = false
             s.ricreato = true
             s.tenuto = nil
-        case .avvio, .ripresa, .fine, .annulla, .fineAnnullamento, .consenso:
+        case .avvio, .ripresa, .fine, .annulla, .fineAnnullamento, .consenso, .accettato:
             break
         }
         stati[k] = s

@@ -166,6 +166,8 @@ extension LavoroCopia {
         // i file prodotti dal programma (posta), anche quelli di un giro di prima: sono nel registro
         for (a, k) in lettura.scritti { if case .prodotto = k { attesi.insert(Percorsi.nfc(a)) } }
         for p in prodottiPosta { attesi.insert(Percorsi.nfc(p)) }
+        // la pagina del rapporto di un giro di prima, se è ancora quella scritta dal programma
+        if case .nostra? = try? recinto.statoRapportoHTML() { attesi.insert(RapportoHTML.nomeFile) }
         if let giro = FileManager.default.enumerator(atPath: recinto.radice.path) {
             while let relativo = giro.nextObject() as? String {
                 if relativo == Recinto.cartellaLavoro { giro.skipDescendants(); continue }
@@ -239,6 +241,8 @@ extension LavoroCopia {
         r.conti = c
         r.fileEstranei = v.estranei
         r.temporaneiRimasti = v.temporanei
+        r.nomiCambiati = VoceSpiegata.nomiCambiati(piano)
+        r.messiDaParte = VoceSpiegata.messiDaParte(piano)
         r.problemi = problemi + TestoPosta.problemi(v.posta)
         if !v.estranei.isEmpty {
             r.problemi.append(Problema(gravita: .avviso, codice: "file-estranei", messaggio:
@@ -255,9 +259,13 @@ extension LavoroCopia {
         return r
     }
 
-    /// Scrive il rapporto in `.riordino/` (JSON e parole) e la riga «fine» nel registro. Se il disco è pieno non si
-    /// riesce: il rapporto resta quello restituito, con un avviso.
+    /// Scrive la pagina «RAPPORTO.html», il rapporto in `.riordino/` (JSON e parole) e la riga «fine» nel registro.
+    /// Se il disco è pieno non si riesce: il rapporto resta quello restituito, con un avviso.
     func salva(_ r: inout RapportoCopia) {
+        // la pagina per prima: se non si scrive, il perché finisce anche nel rapporto salvato
+        if let problema = RapportoHTML.salvaPagina(RapportoHTML.html(r, accettato: nil), recinto) {
+            r.problemi.append(problema)
+        }
         do {
             let c = JSONEncoder()
             c.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

@@ -1039,6 +1039,8 @@ final class LavoroSulPosto {
         r.spazio = spazio
         r.fileEstranei = v.estranei
         r.temporaneiRimasti = v.temporanei
+        r.nomiCambiati = VoceSpiegata.nomiCambiati(piano)
+        r.messiDaParte = VoceSpiegata.messiDaParte(piano)
         r.problemi = lavoro.problemi + TestoPosta.problemi(v.posta)
         if !v.estranei.isEmpty {
             r.problemi.append(Problema(gravita: .avviso, codice: "file-estranei", messaggio:
@@ -1051,8 +1053,12 @@ final class LavoroSulPosto {
         return r
     }
 
-    /// Scrive il rapporto in `.riordino/` (JSON e parole) e la riga «fine» nel registro.
+    /// Scrive la pagina «RAPPORTO.html», il rapporto in `.riordino/` (JSON e parole) e la riga «fine» nel registro.
     func salva(_ r: inout RapportoSulPosto) {
+        // la pagina per prima: se non si scrive, il perché finisce anche nel rapporto salvato
+        if let problema = RapportoHTML.salvaPagina(RapportoHTML.html(r, accettato: nil), recinto) {
+            r.problemi.append(problema)
+        }
         do {
             let c = JSONEncoder()
             c.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

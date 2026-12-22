@@ -8,6 +8,7 @@
 //  - ogni cartella si apre partendo dalla radice della destinazione, un nome alla volta, senza mai seguire un
 //    collegamento simbolico (O_NOFOLLOW): un collegamento che porterebbe fuori viene rifiutato;
 //  - un file non si sovrascrive mai: si scrive un temporaneo nuovo (O_EXCL) e lo si rinomina in modo esclusivo;
+//    anche un clone di un file del backup (`clonaDalBackup`, che il backup lo apre in sola lettura) nasce così;
 //  - si riscrivono soltanto i dati di lavoro dentro «.riordino/» che il programma rifà a ogni giro (il rapporto);
 //  - togliere qualcosa passa SEMPRE da RimozioneControllata.swift (un'estensione del Recinto): lì c'è l'unica
 //    chiamata che toglie un nome dal disco, con i suoi controlli (temporanei del programma; file scritti dal
@@ -191,6 +192,8 @@ public final class Recinto {
     /// La cartella di destinazione, con i collegamenti già risolti.
     public let radice: URL
     private let fdRadice: Int32
+    /// La cartella del backup dichiarata all'apertura: l'unica da cui si clona.
+    private let cartellaSorgente: URL
     /// Sul posto: la cartella del backup (che contiene la destinazione) e il nome della destinazione lì dentro.
     public let backup: URL?
     private let fdBackup: Int32?
@@ -235,6 +238,7 @@ public final class Recinto {
         }
         fdRadice = fd
         radice = dest
+        cartellaSorgente = sorg
         backup = nil
         fdBackup = nil
         nomeNelBackup = nil
@@ -271,6 +275,7 @@ public final class Recinto {
         }
         fdRadice = fd
         radice = dest
+        cartellaSorgente = sorg
         backup = sorg
         fdBackup = fdB
         nomeNelBackup = nome
@@ -833,6 +838,105 @@ public final class Recinto {
         throw ErroreRecinto.nonSupportato("i cloni ci sono solo sul Mac (APFS)")
         #endif
     }
+
+    /// Come `scriviNuovo`, ma il file è un clone di un file del BACKUP (istantaneo, non occupa spazio). `origine` è il
+    /// percorso nel backup, che si apre in sola lettura senza seguire collegamenti. Il clone nasce con il nome
+    /// temporaneo `parte`, prende permessi e data di un file copiato, si porta sul disco, si rilegge (`controlla`) e
+    /// solo allora prende il nome finale, mai sopra un altro file.
+    /// Restituisce nil, senza lasciare nulla, se il clone non si può fare (non è un Mac, il disco non li sa fare,
+    /// l'originale è bloccato): chi chiama lo copia.
+    public func clonaDalBackup(_ origine: [String], in componenti: [String], parte: String, modifica: Istante?,
+                               controlla: ((ImprontaFile) throws -> Void)? = nil) throws -> ImprontaFile? {
+        try Recinto.controlla(origine)
+        try Recinto.controlla(componenti)
+        guard Recinto.nomeSemplice(parte), parte.hasPrefix(Recinto.prefissoTemporaneo) else {
+            throw ErroreRecinto.percorsoNonValido(parte)
+        }
+        #if os(macOS)
+        let percorso = componenti.joined(separator: "/")
+        let fdOrigine = try apriFileDelBackup(origine)
+        defer { close(fdOrigine) }
+        var st = stat()
+        guard fstat(fdOrigine, &st) == 0, st.st_mode & S_IFMT == S_IFREG else {
+            throw ErroreRecinto.fuoriDallaDestinazione(origine.joined(separator: "/"))
+        }
+        // Il clone eredita gli attributi dell'originale. Con un blocco (immutabile, solo aggiunte, contenuto ancora
+        // su iCloud…) non si potrebbe rinominare né annullare: allora si copia. Passano solo quelli innocui
+        // (UF_NODUMP, UF_COMPRESSED, UF_TRACKED, UF_HIDDEN).
+        let compresso: UInt32 = 0x20
+        let innocui: UInt32 = 0x1 | compresso | 0x40 | 0x8000
+        if st.st_flags & ~innocui != 0 { return nil }
+        let cartella = try apriCartella(Array(componenti.dropLast()), crea: true)
+        let nome = componenti.last!
+        if try Recinto.tipo(in: cartella.fd, nome) != .nessuna { throw ErroreRecinto.esisteGia(percorso) }
+        if fclonefileat(fdOrigine, cartella.fd, parte, 0) != 0 {
+            let e = errno
+            if e == EEXIST { throw ErroreRecinto.esisteGia((Array(componenti.dropLast()) + [parte]).joined(separator: "/")) }
+            if e == ENOSPC || e == EDQUOT { throw ErroreRecinto.sistema("clono «\(percorso)»", e) }
+            return nil   // EXDEV, ENOTSUP, EINVAL…: qui il clone non si fa
+        }
+        let fd = openat(cartella.fd, parte, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            let e = errno
+            _ = Recinto.togliNome(cartella.fd, parte, cartellaVuota: false)   // il temporaneo è nostro
+            throw ErroreRecinto.sistema("apro il clone di «\(percorso)»", e)
+        }
+        var aperto = true
+        var rinominato = false
+        do {
+            // come un file copiato: nessun attributo ereditato (la compressione la gestisce il disco), scrivibile
+            if st.st_flags & ~compresso != 0 && fchflags(fd, st.st_flags & compresso) != 0 {
+                throw ErroreRecinto.sistema("tolgo gli attributi ereditati da «\(percorso)»", errno)
+            }
+            if fchmod(fd, 0o644) != 0 { throw ErroreRecinto.sistema("imposto i permessi di «\(percorso)»", errno) }
+            if let m = modifica {
+                var tempi = [timespec(tv_sec: Int(m.secondi), tv_nsec: m.nano), timespec(tv_sec: Int(m.secondi), tv_nsec: m.nano)]
+                if futimens(fd, &tempi) != 0 { throw ErroreRecinto.sistema("imposto la data di modifica", errno) }
+            }
+            try Recinto.scarica(fd)
+            let impronta = try Recinto.impronta(fd: fd, percorso)
+            try controlla?(impronta)
+            close(fd)
+            aperto = false
+            try rinominaEsclusiva(cartella.fd, parte, nome)
+            rinominato = true
+            try Recinto.scaricaCartella(cartella.fd)
+            return impronta
+        } catch let e as InterruzioneSimulata {
+            // prova: come se la corrente mancasse qui, il temporaneo resta com'è
+            if aperto { close(fd) }
+            throw e
+        } catch {
+            if aperto { close(fd) }
+            if !rinominato { _ = Recinto.togliNome(cartella.fd, parte, cartellaVuota: false) }   // il temporaneo è nostro
+            throw error
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(macOS)
+    /// Apre in sola lettura un file del backup, un nome alla volta, senza seguire collegamenti.
+    private func apriFileDelBackup(_ componenti: [String]) throws -> Int32 {
+        var fd = open(cartellaSorgente.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { throw ErroreRecinto.sistema("apro il backup «\(cartellaSorgente.path)»", errno) }
+        for (i, c) in componenti.enumerated() {
+            var modo: Int32 = O_RDONLY | O_NOFOLLOW | O_CLOEXEC
+            modo |= i == componenti.count - 1 ? O_NONBLOCK : O_DIRECTORY
+            let nuovo = openat(fd, c, modo)
+            let e = errno
+            close(fd)
+            guard nuovo >= 0 else {
+                let percorso = componenti[0...i].joined(separator: "/")
+                if e == ELOOP || e == ENOTDIR { throw ErroreRecinto.fuoriDallaDestinazione(percorso) }
+                throw ErroreRecinto.sistema("apro «\(percorso)» nel backup", e)
+            }
+            fd = nuovo
+        }
+        return fd
+    }
+    #endif
 
     // MARK: - aiuti di basso livello
 

@@ -232,7 +232,7 @@ final class RecintoTests: XCTestCase {
         let scritture = try NSRegularExpression(pattern:
             "\\b(write|pwrite|writev|rename|renameat|renameat2|renamex_np|renameatx_np|link|linkat|"
             + "symlink|symlinkat|mkdir|mkdirat|truncate|ftruncate|futimens|utimes|utimensat|chmod|fchmod|chown|fopen|"
-            + "clonefile|clonefileat|copyfile|fcopyfile|creat|exchangedata)\\s*\\("
+            + "clonefile|clonefileat|fclonefileat|chflags|fchflags|copyfile|fcopyfile|creat|exchangedata)\\s*\\("
             + "|O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND"
             + "|\\b(createFile|moveItem|copyItem|linkItem|createDirectory|createSymbolicLink|setAttributes|"
             + "replaceItem|replaceItemAt)\\b"

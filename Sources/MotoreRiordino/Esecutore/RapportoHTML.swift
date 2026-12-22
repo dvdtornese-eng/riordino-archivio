@@ -45,17 +45,19 @@ public enum RapportoHTML {
 
         var passi: [String] = []
         if r.stato == .fermata {
-            passi.append("Libera spazio e rilancia lo stesso comando: riprende da dove si era fermato.")
+            passi.append("Libera spazio, poi riprendi dal programma (o rilancia lo stesso comando): riparte da dove si era "
+                         + "fermato.")
         } else if r.stato == .daControllare {
-            passi.append("Guarda l'elenco «Da controllare». Rilanciando lo stesso comando il programma riprova i file che "
-                         + "non è riuscito a scrivere.")
+            passi.append("Guarda l'elenco «Da controllare». Con «Riprova questi» nel programma (o rilanciando lo stesso "
+                         + "comando) si riprovano solo i file che non è riuscito a scrivere.")
         }
         passi.append("Apri la cartella del risultato e guarda che ci sia quello che ti aspetti.")
         if accettato == nil && r.conti?.tornano == true && (r.stato == .completa || r.stato == .daControllare) {
             passi.append(comeAccettare(r.destinazione))
         }
         passi.append("Tieni il backup finché non sei sicuro: il programma non l'ha toccato e non lo cancellerà.")
-        passi.append("Per togliere quello che il programma ha scritto: <code>riordino annulla --destinazione "
+        passi.append("Per togliere quello che il programma ha scritto: «Annulla tutto» nel programma, oppure "
+                     + "<code>riordino annulla --destinazione "
                      + "&quot;\(testo(r.destinazione))&quot;</code>")
         cosaFare(&p, passi)
         return fine(p)
@@ -103,16 +105,19 @@ public enum RapportoHTML {
 
         var passi: [String] = []
         if r.stato == .fermato {
-            passi.append("Libera spazio e rilancia lo stesso comando: riprende da dove si era fermato.")
+            passi.append("Libera spazio, poi riprendi dal programma (o rilancia lo stesso comando): riparte da dove si era "
+                         + "fermato.")
         } else if r.stato == .daControllare {
-            passi.append("Guarda l'elenco «Da controllare». Rilanciando lo stesso comando il programma riprova solo quelli.")
+            passi.append("Guarda l'elenco «Da controllare». Con «Riprova questi» nel programma (o rilanciando lo stesso "
+                         + "comando) si riprovano solo quelli.")
         }
         passi.append("Apri la cartella del risultato e guarda che ci sia quello che ti aspetti.")
         if accettato == nil && r.conti?.tornano == true && (r.stato == .completo || r.stato == .daControllare) {
             passi.append(comeAccettare(r.destinazione))
         }
         passi.append("Non cancellare la cartella nascosta <code>.riordino</code>: serve per tornare indietro.")
-        var indietro = "Per tornare a com'era prima: <code>riordino annulla --destinazione "
+        var indietro = "Per tornare a com'era prima: «Annulla tutto» nel programma, oppure "
+            + "<code>riordino annulla --destinazione "
             + "&quot;\(testo(r.destinazione))&quot;</code>"
         if r.zipTolti.file > 0, let cartella = r.ripristino {
             indietro += " Gli zip tolti non tornano zip: tornano i loro file, identici, in «\(testo(cartella))»."
@@ -308,7 +313,8 @@ public enum RapportoHTML {
         p.append("<h2>Da controllare (<span data-conto=\"da-controllare\">\(Testo.numero(voci.count))</span>)</h2>")
         let nonFatti = file.filter { $0.esito == .nonFatto }.count
         if nonFatti > 0 {
-            p.append("<p>Ancora da fare: \(Testo.conta(nonFatti, "file", "file")). Rilancia lo stesso comando.</p>")
+            p.append("<p>Ancora da fare: \(Testo.conta(nonFatti, "file", "file")). Riprendi dal programma, o rilancia lo stesso "
+                     + "comando.</p>")
         }
         if voci.isEmpty { p.append("<p>Il programma non segnala niente da guardare.</p>") }
         elenco(&p, voci) { $0 }

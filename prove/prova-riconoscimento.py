@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import traceback
 import unicodedata
 import zipfile
 from datetime import datetime, timezone
@@ -156,7 +157,7 @@ def viste_album(piano):
 
 def copia_e_annulla(nome, cartella, originali):
     """Copia nuova: ogni file è identico al suo originale (`originali`: «da» → SHA-256) e in più ci sono solo le
-    viste, la posta estratta e Viste.html. Poi l'annullamento lascia solo .riordino."""
+    viste, la posta estratta, Viste.html e RAPPORTO.html. Poi l'annullamento lascia solo .riordino."""
     dest = os.path.join(lavoro, "copia-" + nome)
     r = esegui(0, "copia", cartella, "--destinazione", dest, "--fuso", FUSO)
     assert r["stato"] == "completa" and r["codice"] == 0, r["spiegazione"]
@@ -172,12 +173,14 @@ def copia_e_annulla(nome, cartella, originali):
         assert sha(scritto) == originali[nfc(v["da"])], "diverso dall'originale: " + v["a"]
         attesi.add(nfc(v["a"]))
     viste = {nfc(v["a"]) for v in piano["viste"]}
+    di_servizio = {"Viste.html", "RAPPORTO.html"}
+    assert os.path.isfile(os.path.join(dest, "RAPPORTO.html")), "manca RAPPORTO.html"
     for radice, cartelle, file in os.walk(dest):
         if radice == dest and ".riordino" in cartelle:
             cartelle.remove(".riordino")
         for f in file:
             relativo = nfc(os.path.relpath(os.path.join(radice, f), dest))
-            assert relativo in attesi or relativo in viste or relativo == "Viste.html" or relativo.startswith("Posta/"), \
+            assert relativo in attesi or relativo in viste or relativo in di_servizio or relativo.startswith("Posta/"), \
                 "file in più nella copia: " + relativo
     r = esegui(0, "annulla", "--destinazione", dest, "--si")
     assert r["stato"] == "completo", r["spiegazione"]
@@ -415,13 +418,18 @@ def caso_tipo_scelto_su_cartella_mista():
     print("Cartella mista ok: senza scelta esce con 2; con «google» i file di Apple vanno in «Da controllare».")
 
 
-caso_cartella_di_foto()
-caso_data_dentro_il_file()
-caso_poche_foto()
-caso_icloud_com()
-caso_google_senza_takeout()
-caso_zip_in_drive()
-caso_parte_interrotta()
-caso_libreria_accanto_alle_foto()
-caso_tipo_scelto_su_cartella_mista()
+
+# tutti i casi, anche se uno non torna: un giro solo dice tutto quello che non va
+sbagliati = 0
+for caso in (caso_cartella_di_foto, caso_data_dentro_il_file, caso_poche_foto, caso_icloud_com,
+             caso_google_senza_takeout, caso_zip_in_drive, caso_parte_interrotta,
+             caso_libreria_accanto_alle_foto, caso_tipo_scelto_su_cartella_mista):
+    try:
+        caso()
+    except Exception:
+        sbagliati += 1
+        print("NON TORNA: %s" % caso.__name__, flush=True)
+        traceback.print_exc()
 shutil.rmtree(lavoro)
+if sbagliati:
+    sys.exit("%d casi su 9 non tornano" % sbagliati)

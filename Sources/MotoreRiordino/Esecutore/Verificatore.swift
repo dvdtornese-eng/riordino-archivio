@@ -196,7 +196,7 @@ extension LavoroCopia {
         if fermataPerSpazio {
             stato = .fermata
             codice = 5
-            spiegazione = "Mi sono fermato: il disco della destinazione è pieno. Libera spazio e rilancia lo stesso comando: "
+            spiegazione = "Mi sono fermato: sul disco della destinazione non c'è più spazio. Libera spazio e rilancia lo stesso comando: "
                 + "riprendo da dove ero rimasto."
         } else if !c.tornano {
             stato = .daControllare

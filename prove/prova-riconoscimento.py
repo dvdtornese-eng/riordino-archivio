@@ -44,7 +44,7 @@ def esegui(atteso, *argomenti):
     r = subprocess.run([riordino, *argomenti, "--json"], capture_output=True, text=True)
     if r.returncode != atteso:
         print(r.stdout, r.stderr, sep="\n")
-        raise SystemExit("riordino %s: atteso %d, avuto %d" % (" ".join(argomenti), atteso, r.returncode))
+        raise RuntimeError("riordino %s: atteso %d, avuto %d" % (" ".join(argomenti), atteso, r.returncode))
     return json.loads(r.stdout) if atteso == 0 else r.stdout
 
 

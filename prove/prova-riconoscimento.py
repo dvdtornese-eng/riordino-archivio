@@ -381,7 +381,7 @@ def caso_libreria_accanto_alle_foto():
     p = anteprima(b)
     controlla_destini(p, {"Gita/IMG_20190714_101112.jpg": "Foto/2019/2019-07/IMG_20190714_101112.jpg"})
     codici = [x["codice"] for x in p["problemi"]]
-    assert "libreria-non-aperta" in codici, "manca l'avviso della libreria: %s" % codici
+    assert "libreria-foto-accanto" in codici, "manca l'avviso della libreria: %s" % codici
     intatto(b, prima)
 
     sola = os.path.join(lavoro, "sola-libreria")

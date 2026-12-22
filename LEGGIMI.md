@@ -768,18 +768,16 @@ bash scripts/crea-dmg.sh     # dist/Riordino-Backup-macOS.dmg e dist/versione.js
   `finestra_disposta`), comprime e controlla con `hdiutil verify`. `versione.json` ha la stessa forma di quello di
   GPU Monitor (file, versione, byte, sha256, macOS minimo, architetture).
 
-I lavori di GitHub:
+I lavori di GitHub (nel repository pubblico `riordino-archivio`, dove si sviluppa il programma):
 
-- `.github/workflows/riordino-backup.yml` (come prima): il motore e la guida su Linux a ogni modifica; sul Mac solo
-  a mano (`mac=true`), e lì compila anche l'app.
-- `.github/workflows/riordino-backup-dmg.yml`: sulle PR che toccano l'app, la guida, gli script o `Package.swift`
-  (o a mano), su un Mac di GitHub: prove della guida, app e DMG, poi controlla firma ad hoc, architetture, icona,
-  macOS minimo, il DMG montato (collegamento, guida, sfondo), che il motore dentro l'app faccia una copia completa
-  lasciando l'archivio finto identico, e le istantanee dei 7 passi. Il DMG e le istantanee restano come artefatti.
-- `.github/workflows/riordino-backup-pubblica.yml`: su `main`, **solo quando esiste la pagina**
-  `server/_privato/app/riordino-backup/index.html` (parte B), costruisce il DMG e lo mette in
-  `server/_privato/app/riordino-backup/scarica/` con `versione.json`, poi fa partire la pubblicazione del sito. Finché
-  la pagina non c'è, si ferma con un avviso e non pubblica niente.
+- `riordino-backup.yml`: il motore e la guida su Linux a ogni modifica; sul Mac solo a mano (`mac=true`), e lì compila
+  anche l'app.
+- `riordino-backup-dmg.yml`, a mano, su un Mac di GitHub: prove della guida, app e DMG, poi controlla firma ad hoc,
+  architetture, icona, macOS minimo, il DMG montato (collegamento, guida, sfondo), che il motore dentro l'app faccia una
+  copia completa lasciando l'archivio finto identico, e i sette passi della finestra percorsi da soli, con le istantanee.
+  Il DMG e le istantanee restano come artefatti.
+- In tornil, `riordino-backup-pubblica.yml` (a mano) prende il DMG di un giro riuscito, controlla impronta e versione e lo
+  mette con `versione.json` in `server/_privato/app/riordino-backup/scarica/`. Da `main` pubblica anche il sito.
 
 ## Codici di uscita
 

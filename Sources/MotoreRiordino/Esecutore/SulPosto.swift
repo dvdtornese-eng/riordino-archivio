@@ -578,17 +578,20 @@ struct ZipDelPiano {
         var perNome: [String: ZipDelPiano] = [:]
         for (nome, dimensione) in info.zip { perNome[nome] = ZipDelPiano(nome: nome, dimensione: dimensione) }
         var zipDi: [Int: String] = [:]
+        // gli zip senza «.zip» in fondo (scaricamenti interrotti) si riconoscono dal loro nome intero
+        let senzaZip = info.zip.keys.filter { Percorsi.estensione($0) != "zip" }.sorted()
         for v in piano.file {
-            guard let i = v.da.range(of: ".zip!", options: [.caseInsensitive]) else { continue }
-            let nome = String(v.da[..<v.da.index(i.lowerBound, offsetBy: 4)])
+            guard let nome = archivio(di: v.da, senzaZip: senzaZip) else { continue }
             perNome[nome, default: ZipDelPiano(nome: nome, dimensione: 0)].voci.append(v.n)
             zipDi[v.n] = nome
         }
         let schede = Dictionary(inventario.archivi.map { ($0.nome, $0) }, uniquingKeysWith: { a, _ in a })
         // uno zip si toglie solo se ha il nome di una parte del backup di questo tipo (gli altri sono documenti dell'utente)
         let apple = piano.riconoscimento.tipo == .iCloudFoto
-        let eParte: (String) -> Bool = apple ? SequenzaParti.eNomeICloud : SequenzaParti.eNomeTakeout
-        let fonte = apple ? "da Apple (privacy.apple.com)" : "da Google"
+        func eParte(_ nome: String) -> Bool {
+            apple ? SequenzaParti.eNomeICloud(nome) || SequenzaParti.eNomeICloudWeb(nome) : SequenzaParti.eNomeTakeout(nome)
+        }
+        let fonte = apple ? "da Apple" : "da Google"
         var risultato: [ZipDelPiano] = []
         for (nome, var z) in perNome.sorted(by: { $0.key < $1.key }) {
             let stato = lettura.zip[nome]
@@ -601,8 +604,12 @@ struct ZipDelPiano {
             }
             if z.tolto {
                 z.togliibile = true
+            } else if Percorsi.estensione(nome) != "zip" {
+                z.motivoResta = "il suo nome non finisce con «.zip» (di solito è uno scaricamento interrotto): i file che si leggono "
+                    + "sono nel risultato, lui resta dov'è. Scaricalo di nuovo \(fonte)"
             } else if !eParte(Percorsi.nome(nome)) {
-                z.motivoResta = "non ha il nome di una parte " + (apple ? "di iCloud Foto («iCloud Photos Part 1 of 3.zip»)" : "di Google Takeout")
+                z.motivoResta = "non ha il nome di una parte "
+                    + (apple ? "di iCloud Foto («iCloud Photos Part 1 of 3.zip» o «iCloud Photos.zip»)" : "di Google Takeout")
                     + " (forse è un tuo documento): il suo contenuto è nel risultato, lo zip resta dov'è"
             } else if let s = schede[nome], s.stato != .integro {
                 z.motivoResta = s.stato == .troncato
@@ -624,6 +631,13 @@ struct ZipDelPiano {
             risultato.append(z)
         }
         return risultato
+    }
+
+    /// Lo zip di un file del piano («<zip>!<percorso nello zip>»); nil per i file sciolti.
+    static func archivio(di da: String, senzaZip: [String]) -> String? {
+        if let nome = senzaZip.first(where: { da.hasPrefix($0 + "!") }) { return nome }
+        guard let i = da.range(of: ".zip!", options: [.caseInsensitive]) else { return nil }
+        return String(da[..<da.index(i.lowerBound, offsetBy: 4)])
     }
 
     /// Per l'ordine: byte ancora da estrarre e byte che si liberano.
@@ -1039,6 +1053,8 @@ final class LavoroSulPosto {
         r.spazio = spazio
         r.fileEstranei = v.estranei
         r.temporaneiRimasti = v.temporanei
+        r.nomiCambiati = VoceSpiegata.nomiCambiati(piano)
+        r.messiDaParte = VoceSpiegata.messiDaParte(piano)
         r.problemi = lavoro.problemi + TestoPosta.problemi(v.posta)
         if !v.estranei.isEmpty {
             r.problemi.append(Problema(gravita: .avviso, codice: "file-estranei", messaggio:
@@ -1051,8 +1067,12 @@ final class LavoroSulPosto {
         return r
     }
 
-    /// Scrive il rapporto in `.riordino/` (JSON e parole) e la riga «fine» nel registro.
+    /// Scrive la pagina «RAPPORTO.html», il rapporto in `.riordino/` (JSON e parole) e la riga «fine» nel registro.
     func salva(_ r: inout RapportoSulPosto) {
+        // la pagina per prima: se non si scrive, il perché finisce anche nel rapporto salvato
+        if let problema = RapportoHTML.salvaPagina(RapportoHTML.html(r, accettato: nil), recinto) {
+            r.problemi.append(problema)
+        }
         do {
             let c = JSONEncoder()
             c.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

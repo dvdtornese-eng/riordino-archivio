@@ -10,6 +10,10 @@
 // file), riga «fatto», rilettura, riga «verificato». Un errore su un file finisce nel registro con il motivo e il
 // lavoro continua con gli altri (§ 10); il disco pieno ferma tutto (si riprende rilanciando).
 //
+// CLONI: se il backup è sullo stesso volume APFS della destinazione, i file sciolti si clonano invece di copiarli
+// (stessi passi, stesso registro: la riga «fatto» ha `azione` «clona») e non contano nello spazio che serve. Se un
+// clone non si può fare si copia, ricontrollando prima lo spazio.
+//
 // RIPRESA: rilanciando la stessa copia sulla stessa destinazione si riparte dal registro. I file «verificati» non si
 // riscrivono; un «intento» senza «fatto» si guarda sul disco: il temporaneo (nostro) si toglie e il file si rifà, a
 // meno che il nome finale ci sia già con il contenuto giusto (interruzione dopo la rinomina), e allora si verifica.
@@ -61,6 +65,8 @@ public struct OpzioniEsecuzione: Sendable {
     var modoRinomina: ModoRinomina?
     /// Solo per le prove: prova i cloni anche dove il piano dice che il disco non li sa fare (per provare il ripiego).
     var tentaCloni: Bool?
+    /// Solo per le prove: lo spazio libero che si trova quando si copia un file che doveva essere un clone.
+    var liberiDiProva: UInt64?
 
     public init(piano: OpzioniPiano) {
         self.piano = piano
@@ -215,13 +221,9 @@ public enum Esecutore {
 
         // 3. lo spazio basta per quello che resta da scrivere? (§ 9.4)
         let letto = ripresa == nil ? LetturaRegistro() : (LetturaRegistro.leggi(destinazione: dest) ?? LetturaRegistro())
-        let restanti = piano.file.reduce(UInt64(0)) { somma, v in
-            guard v.a != nil, v.azione != .nessuna else { return somma }
-            if let s = letto.stato(.file(v.n)), s.verificato != nil, s.errore == nil { return somma }
-            return somma + v.dim
-        }
-        let (necessario, troppo) = restanti.addingReportingOverflow(opzioni.margine)
-        if let liberi = info.liberi, troppo || liberi < necessario {
+        let conCloni = clonaFileSciolti(info, tentaCloni: opzioni.tentaCloni)
+        let restanti = byteDaScrivere(piano.file, letto: letto, conCloni: conCloni)
+        if let liberi = info.liberi, !spazioBasta(liberi: liberi, daScrivere: restanti, margine: opzioni.margine) {
             return rifiuta(5, "Lo spazio non basta: servono \(Testo.byte(restanti)) da scrivere più \(Testo.byte(opzioni.margine)) "
                 + "di margine, sul disco ce ne sono liberi \(Testo.byte(liberi)).")
         }
@@ -284,6 +286,30 @@ public enum Esecutore {
             lavoro.salva(&r)
             return r
         }
+    }
+
+    // MARK: - spazio e cloni
+
+    /// I file sciolti si possono clonare? Sì se il backup è sullo stesso volume e il disco sa fare i cloni (le stesse
+    /// condizioni di `Spazio.necessarioConCloni` nel piano).
+    static func clonaFileSciolti(_ d: InfoDestinazione?, tentaCloni: Bool?) -> Bool {
+        tentaCloni ?? (d?.stessoVolume == true && d?.cloni == true)
+    }
+
+    /// I byte ancora da scrivere: quelli dei file non già verificati. Un clone non occupa spazio, quindi con i cloni
+    /// contano solo i file da estrarre dagli zip.
+    static func byteDaScrivere(_ file: [VocePiano], letto: LetturaRegistro, conCloni: Bool) -> UInt64 {
+        file.reduce(UInt64(0)) { somma, v in
+            guard v.a != nil, v.azione != .nessuna, !(conCloni && v.azione == .copia) else { return somma }
+            if let s = letto.stato(.file(v.n)), s.verificato != nil, s.errore == nil { return somma }
+            return somma + v.dim
+        }
+    }
+
+    /// Ci stanno i byte da scrivere più il margine?
+    static func spazioBasta(liberi: UInt64, daScrivere: UInt64, margine: UInt64) -> Bool {
+        let (necessario, troppo) = daScrivere.addingReportingOverflow(margine)
+        return !troppo && liberi >= necessario
     }
 
     /// Gli avvisi del piano che riguardano il backup (parti mancanti, zip incompleti, file illeggibili…), da ripetere
@@ -374,6 +400,10 @@ final class LavoroCopia {
     let fuso: TimeZone
     /// Si provano i cloni per le viste (Mac con APFS); diventa falso al primo «il disco non li sa fare».
     var clonare: Bool
+    /// I file sciolti si clonano (stesso volume APFS); quello che non si può clonare si copia.
+    let clonaSciolti: Bool
+    /// Byte ancora da estrarre dagli zip: una copia fatta al posto di un clone non deve prenderne lo spazio.
+    var ancoraDaEstrarre: UInt64
     var scrittiInQuestoGiro = ContoFileByte()
     /// Il disco si è riempito: ci si ferma (si riprende rilanciando).
     var fermataPerSpazio = false
@@ -404,6 +434,8 @@ final class LavoroCopia {
         self.avanzamento = avanzamento
         self.fuso = TimeZone(identifier: piano.opzioni.fusoOrario) ?? opzioni.piano.fusoOrario
         self.clonare = opzioni.tentaCloni ?? (piano.destinazione?.cloni == true)
+        self.clonaSciolti = Esecutore.clonaFileSciolti(piano.destinazione, tentaCloni: opzioni.tentaCloni)
+        self.ancoraDaEstrarre = Esecutore.byteDaScrivere(piano.file, letto: registro.lettura, conCloni: true)
     }
 
     /// Ordine di lavoro (§ 10): dati delle foto, poi gli altri file piccoli, poi foto e video, per ultima la posta.
@@ -493,6 +525,7 @@ final class LavoroCopia {
         let k = ChiaveOperazione.file(v.n)
         let stato = registro.lettura.stato(k)
         if let s = stato, s.verificato != nil, s.errore == nil { return }   // già fatto e verificato
+        if v.azione == .estrai { ancoraDaEstrarre -= min(ancoraDaEstrarre, v.dim) }
         let e = inventario.elementi[v.n - 1]
         do {
             guard e.dimensione == v.dim else { throw NonCorrisponde(description: "il piano non corrisponde al backup") }
@@ -521,20 +554,30 @@ final class LavoroCopia {
             }
             try scrivi(k, .intento, azione: v.azione.rawValue, da: v.da, a: a, dim: v.dim, crc: v.crc, parte: parte, scarica: true)
             let interrompi = opzioni.interruzione.flatMap { $0.dopoFile == scrittiInQuestoGiro.file ? $0.punto : nil }
-            let impronta = try recinto.scriviNuovo(percorso, parte: parte, modifica: modifica(e),
+            var clone: ImprontaFile?
+            if v.azione == .copia && clonaSciolti {
+                clone = try clonaOriginale(v, e, percorso, parte: parte, interrompi: interrompi)
+                if clone == nil && !spazioPerCopiare(v) { return }
+            }
+            let impronta: ImprontaFile
+            if let c = clone {
+                impronta = c
+            } else {
+                impronta = try recinto.scriviNuovo(percorso, parte: parte, modifica: modifica(e),
                                                    controlla: { try Self.controllaAttese($0, v) }) { scriviPezzo in
-                try lettore.scorri(e) { pezzo in
-                    if interrompi == .aMetaFile {
-                        try scriviPezzo(Array(pezzo.prefix(max(1, pezzo.count / 2))))
-                        throw InterruzioneSimulata()
+                    try lettore.scorri(e) { pezzo in
+                        if interrompi == .aMetaFile {
+                            try scriviPezzo(Array(pezzo.prefix(max(1, pezzo.count / 2))))
+                            throw InterruzioneSimulata()
+                        }
+                        try scriviPezzo(pezzo)
+                        return true
                     }
-                    try scriviPezzo(pezzo)
-                    return true
+                    if interrompi == .aMetaFile { throw InterruzioneSimulata() }   // file vuoto
                 }
-                if interrompi == .aMetaFile { throw InterruzioneSimulata() }   // file vuoto
             }
             if interrompi == .dopoIlNomeFinale { throw InterruzioneSimulata() }
-            try scrivi(k, .fatto, sha256: impronta.sha256, scarica: false)
+            try scrivi(k, .fatto, azione: clone == nil ? nil : "clona", sha256: impronta.sha256, scarica: false)
             try verificaERegistra(k, v, percorso, attesa: impronta.sha256)
             scrittiInQuestoGiro.aggiungi(v.dim)
         } catch let i as InterruzioneSimulata {
@@ -542,6 +585,32 @@ final class LavoroCopia {
         } catch {
             try self.errore(k, error)
         }
+    }
+
+    /// Un file sciolto come clone dell'originale, con gli stessi controlli della copia; nil se il clone non si può
+    /// fare (si copia).
+    func clonaOriginale(_ v: VocePiano, _ e: Elemento, _ percorso: [String], parte: String,
+                        interrompi: Interruzione.Punto?) throws -> ImprontaFile? {
+        // un nome che il Recinto non accetta (troppo lungo in byte) si può ancora leggere e copiare
+        guard let origine = try? Recinto.componenti(e.percorso) else { return nil }
+        return try recinto.clonaDalBackup(origine, in: percorso, parte: parte, modifica: modifica(e), controlla: { i in
+            // prova: la corrente manca con il clone fatto e non ancora rinominato
+            if interrompi == .aMetaFile { throw InterruzioneSimulata() }
+            try Self.controllaAttese(i, v)
+        })
+    }
+
+    /// Un file che doveva essere un clone si copia: il conto iniziale dello spazio non lo prevedeva, quindi lo si
+    /// controlla prima di scrivere. Se non basta, il lavoro si ferma (si riprende rilanciando).
+    func spazioPerCopiare(_ v: VocePiano) -> Bool {
+        guard let liberi = opzioni.liberiDiProva ?? EsameDestinazione.volume(di: recinto.radice).liberi else { return true }
+        let (serve, troppo) = v.dim.addingReportingOverflow(ancoraDaEstrarre)
+        if !troppo && Esecutore.spazioBasta(liberi: liberi, daScrivere: serve, margine: opzioni.margine) { return true }
+        fermataPerSpazio = true
+        problemi.append(Problema(gravita: .grave, codice: "spazio-finito", messaggio:
+            "Non riesco a clonare i file, quindi vanno copiati, e lo spazio libero non basta (\(Testo.byte(liberi)) "
+            + "liberi): mi sono fermato. Libera spazio e rilancia.", quanti: 1))
+        return false
     }
 
     /// Il file c'è già con il suo nome e l'ha scritto il programma in un giro interrotto: si verifica, mai si riscrive.

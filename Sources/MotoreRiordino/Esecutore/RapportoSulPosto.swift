@@ -114,6 +114,9 @@ public struct RapportoSulPosto: Codable, Sendable {
     public var fileEstranei: [String] = []
     /// Temporanei «.riordino-parte-…» rimasti nel risultato.
     public var temporaneiRimasti: [String] = []
+    /// Nomi cambiati e file messi in «Da controllare», con il perché (per «RAPPORTO.html»).
+    public var nomiCambiati: [VoceSpiegata]?
+    public var messiDaParte: [VoceSpiegata]?
     public var righeRegistro = 0
     public var righeIlleggibili = 0
 

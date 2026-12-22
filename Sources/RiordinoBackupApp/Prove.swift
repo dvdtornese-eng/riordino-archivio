@@ -7,7 +7,8 @@
 //
 //   --istantanee <cartella> <backup>
 //       Copia <backup> in una cartella temporanea e percorre DA SOLO i sette passi della finestra, come farebbe una
-//       persona (copia nuova con pausa e ripresa, «Annulla tutto», poi sul posto con la parola e «Annulla tutto»).
+//       persona (tipo e opzioni, copia nuova con pausa e ripresa, «Annulla tutto», una copia con un file che non
+//       riesce, «Riprova questi» e «Accetto il risultato», poi sul posto con la parola e «Annulla tutto»).
 //       A ogni passo controlla lo stato e salva un'immagine della finestra, chiara e scura, in <cartella>: così chi
 //       non ha un Mac sotto mano può guardare l'interfaccia. Esce con 1 se un passo non arriva dove deve.
 //
@@ -116,6 +117,15 @@ enum Istantanee {
         aspetta()
         controlla(modello.stato.analisi != nil && modello.stato.esitoCartella == .va, "analisi del backup di prova")
         foto("2-cartella")
+        modello.sceltaTipoAperta = true
+        modello.scegliTipo(.googleTakeout)
+        aspetta()
+        controlla(modello.stato.tipoForzato == .googleTakeout && modello.stato.esitoCartella == .va, "tipo scelto a mano")
+        foto("2-tipo-scelto")
+        modello.scegliTipo(.automatico)
+        aspetta()
+        controlla(modello.stato.tipoForzato == nil && modello.stato.esitoCartella == .va, "di nuovo decide il programma")
+        modello.sceltaTipoAperta = false
         modello.avanti()
         aspetta()
         controlla(modello.stato.passo == .modo && modello.stato.conti != nil, "passo 3 con i conti dello spazio")
@@ -130,6 +140,9 @@ enum Istantanee {
         modello.avanti()
         controlla(modello.stato.passo == .destinazione && modello.stato.destinazione != nil, "passo 4 con la cartella proposta")
         foto("4-destinazione")
+        modello.opzioniAperte = true
+        foto("4-opzioni")
+        modello.opzioniAperte = false
         modello.avanti()
         aspetta()
         controlla(modello.stato.passo == .anteprima && modello.stato.pianoFinale != nil, "passo 5 con l'anteprima")
@@ -150,12 +163,61 @@ enum Istantanee {
             controlla(false, "anteprima di «Annulla tutto»")
         }
         foto("7-annulla-anteprima")
+        // l'annullamento si ferma a metà: riaprendo il programma si ripropone, poi si finisce da qui
+        modello.confermaAnnullamento()
+        modello.pausa()
+        aspetta()
+        let riaperto = ModelloGuida(preferenze: preferenze)
+        controlla(riaperto.ricordato?.annullamento == true, "annullamento a metà: alla riapertura si ripropone")
+        modello.chiediAnnullamento()
+        aspetta()
         modello.confermaAnnullamento()
         aspetta()
+        controlla(ModelloGuida(preferenze: preferenze).ricordato == nil, "annullamento finito: non si ripropone più")
         if case .fatto(let a) = modello.annulla { controlla(a.va, "«Annulla tutto» finito") } else {
             controlla(false, "«Annulla tutto» finito")
         }
         foto("7-annullato")
+
+        // un file che non riesce (una cartella al suo posto), poi «Riprova questi» e «Accetto il risultato»
+        print("Riprova")
+        modello.ricomincia()
+        modello.scegliProcedura(.googleTakeout)
+        modello.avanti()
+        modello.usaBackup(backup)
+        aspetta()
+        modello.avanti()
+        aspetta()
+        modello.avanti()
+        modello.avanti()
+        aspetta()
+        let daFare = modello.stato.pianoFinale?.file.last(where: {
+            $0.categoria == .foto && $0.a != nil && $0.azione != .nessuna
+        })
+        modello.comincia()
+        modello.pausa()
+        aspetta()
+        if let d = modello.stato.destinazione, let a = daFare?.a {
+            let ostacolo = d.appendingPathComponent(a)
+            controlla((try? fm.createDirectory(at: ostacolo, withIntermediateDirectories: true)) != nil,
+                      "ostacolo preparato")
+            modello.riprendi()
+            aspetta()
+            controlla(modello.stato.puoRiprovare, "file non riuscito: c'è «Riprova questi»")
+            foto("7-fine-da-riprovare")
+            controlla((try? fm.removeItem(at: ostacolo)) != nil, "ostacolo tolto")
+            modello.riprova()
+            aspetta()
+            controlla(modello.stato.passo == .fine && !modello.stato.puoRiprovare, "riprovato: non resta niente")
+            modello.chiediAccettazione()
+            foto("7-accetta-conferma")
+            modello.confermaAccettazione()
+            aspetta()
+            controlla(modello.stato.accettato != nil, "risultato accettato")
+            foto("7-accettato")
+        } else {
+            controlla(false, "un file da usare per la prova di «Riprova questi»")
+        }
 
         // di nuovo, sul posto (sulla copia di prova)
         print("Sul posto")

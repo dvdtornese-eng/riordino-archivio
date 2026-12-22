@@ -77,12 +77,19 @@ public struct LavoroRicordato: Codable, Equatable, Sendable {
     public var modo: Modo
     public var backup: String
     public var destinazione: String
+    /// Vero se il lavoro interrotto stava riprovando i file da controllare di un riordino già finito.
+    public var riprova: Bool?
+    /// Vero se si è interrotto un «Annulla tutto» già confermato, e non un riordino.
+    public var annullamento: Bool?
 
-    public init(procedura: Procedura, modo: Modo, backup: String, destinazione: String) {
+    public init(procedura: Procedura, modo: Modo, backup: String, destinazione: String, riprova: Bool? = nil,
+                annullamento: Bool? = nil) {
         self.procedura = procedura
         self.modo = modo
         self.backup = backup
         self.destinazione = destinazione
+        self.riprova = riprova
+        self.annullamento = annullamento
     }
 
     public func dati() -> Data? { try? JSONEncoder().encode(self) }
@@ -93,7 +100,13 @@ public struct LavoroRicordato: Codable, Equatable, Sendable {
     }
 
     /// Che ne è adesso di quel lavoro, letto dal registro della destinazione.
-    public var stato: StatoRipresa { Ripresa.stato(destinazione: URL(fileURLWithPath: destinazione)) }
+    public var stato: StatoRipresa {
+        let d = URL(fileURLWithPath: destinazione)
+        if annullamento == true { return Ripresa.statoAnnullamento(destinazione: d) }
+        let s = Ripresa.stato(destinazione: d)
+        // riprovando, il rapporto del giro di prima dice «finito» anche se il nuovo giro non è arrivato in fondo
+        return s == .finito && riprova == true ? .daRiprendere : s
+    }
 }
 
 public enum StatoRipresa: Equatable, Sendable {
@@ -108,6 +121,21 @@ public enum StatoRipresa: Equatable, Sendable {
 }
 
 public enum Ripresa {
+    /// Le opzioni con cui è cominciato il lavoro in `destinazione` (nil se non ce n'è uno o è stato annullato).
+    public static func opzioniRegistrate(destinazione: URL) -> OpzioniRegistrate? {
+        guard stato(destinazione: destinazione) != .annullato else { return nil }
+        return Esecutore.esecuzioneIniziata(destinazione: destinazione)?.opzioni
+    }
+
+    /// Che ne è di un «Annulla tutto» confermato: annullato se è arrivato in fondo, da riprendere se si è interrotto
+    /// (anche prima di togliere qualcosa). Legge soltanto `.riordino/` della destinazione.
+    public static func statoAnnullamento(destinazione: URL) -> StatoRipresa {
+        guard Esecutore.esecuzioneIniziata(destinazione: destinazione) != nil,
+              let lettura = LetturaRegistro.leggi(destinazione: destinazione) else { return .assente }
+        let ultima = lettura.righe.last(where: { $0.fase == .annulla || $0.fase == .fineAnnullamento })
+        return ultima?.fase == .fineAnnullamento ? .annullato : .daRiprendere
+    }
+
     /// Legge soltanto `.riordino/` della destinazione.
     public static func stato(destinazione: URL) -> StatoRipresa {
         guard Esecutore.esecuzioneIniziata(destinazione: destinazione) != nil else { return .assente }

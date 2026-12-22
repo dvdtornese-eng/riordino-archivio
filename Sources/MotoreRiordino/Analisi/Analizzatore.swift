@@ -40,6 +40,9 @@ enum NomiGoogle {
         return prima == nil || !(prima!.isASCII && prima!.isNumber)
     }
 
+    /// L'anno di una cartella per anno («Foto del 2023» → 2023).
+    static func anno(_ s: String) -> Int? { eAnno(s) ? Int(s.suffix(4)) : nil }
+
     static func eNomeLocalizzato(servizio: String, sotto: String?) -> Bool {
         if servizioFoto.contains(servizio) || servizioPosta.contains(servizio) || servizioDrive.contains(servizio) { return true }
         guard let s = sotto else { return false }
@@ -97,6 +100,8 @@ struct Lavoro {
     var primiByte: [Int: [UInt8]] = [:]
     var letturaFallita: [String] = []
     var indizi = Indizi()
+    /// La cartella «Takeout» non c'è: i posti vengono dalla disposizione dei file (vedi `posizionaSenzaTakeout`).
+    var senzaTakeout = false
 
     init(inventario: Inventario, opzioni: OpzioniAnalisi) {
         self.inventario = inventario
@@ -110,7 +115,11 @@ struct Lavoro {
         calcolaPosti()
         leggiContenuti()
         raccogliIndizi()
-        let riconoscimento = Riconoscitore.decidi(indizi)
+        if googleSenzaTakeout {
+            posizionaSenzaTakeout()
+            raccogliIndizi()
+        }
+        let riconoscimento = Riconoscitore.decidi(indizi, forzato: opzioni.tipoForzato)
         let tipo = riconoscimento.tipo
         let google = (tipo == .googleTakeout || tipo == .misto) ? riepilogoGoogle() : nil
         let icloud = (tipo == .iCloudFoto || tipo == .misto) && riconoscimento.formaICloud != .libreriaFoto
@@ -127,6 +136,11 @@ struct Lavoro {
     mutating func calcolaPosti() {
         let nomeCartella = Percorsi.nfc(inventario.cartella.lastPathComponent)
         let cartellaETakeout = NomiGoogle.eRadiceTakeout(nomeCartella)
+        // l'utente ha detto che non è di Google: una cartella «Takeout» vale come le altre
+        if opzioni.tipoForzato == .iCloudFoto {
+            posti = elementi.map { _ in Posto() }
+            return
+        }
         posti = elementi.map { e in
             var c = Percorsi.componenti(e.percorsoNFC)
             if e.archivio == nil && cartellaETakeout { c.insert(nomeCartella, at: 0) }
@@ -134,6 +148,160 @@ struct Lavoro {
             if c.count == r + 2 { return Posto(sottoTakeout: true, servizio: nil, dentro: [c[r + 1]]) }
             return Posto(sottoTakeout: true, servizio: c[r + 1], dentro: Array(c[(r + 2)...]))
         }
+    }
+
+    /// Ci sono i file di Google ma non la cartella «Takeout»: l'utente ha scelto «Google Foto», o una sola cartella di
+    /// foto, o ha cambiato nome a «Takeout». Se nella cartella c'è anche un backup di Apple non si indovina.
+    var googleSenzaTakeout: Bool {
+        guard indizi.fileSottoTakeout == 0, !elementi.isEmpty else { return false }
+        if let f = opzioni.tipoForzato { return f == .googleTakeout }
+        let apple = indizi.photoDetails + indizi.csvAlbum + indizi.zipConNomeICloud + indizi.mediaInAnnoMeseGiorno
+            + indizi.mediaICloudWeb
+        return apple == 0 && indizi.jsonFotoGoogle + indizi.mboxGmail > 0
+    }
+
+    /// I nomi dati ai servizi quando manca «Takeout»: sempre gli stessi, così le parti in zip diversi restano insieme.
+    static let fotoSenzaTakeout = "Google Foto"
+    static let postaSenzaTakeout = "Posta"
+    static let driveSenzaTakeout = "Drive"
+
+    /// I posti quando la cartella «Takeout» manca, contenitore per contenitore (la cartella scelta, o uno zip):
+    ///  - la cartella del servizio Foto è quella sopra le cartelle con i file di dati delle foto. Se i file di dati stanno
+    ///    proprio nella cartella scelta (o in cima allo zip), quella è la cartella di un album o di un anno;
+    ///  - la cartella con una casella di Gmail è la Posta;
+    ///  - la cartella che ha dentro più servizi riconosciuti fa da «Takeout» per tutti gli altri;
+    ///  - le altre foto vanno con quelle di Google (la prima cartella fa da album); il resto è fuori dai servizi.
+    mutating func posizionaSenzaTakeout() {
+        senzaTakeout = true
+        let scelta = Percorsi.nfc(inventario.cartella.lastPathComponent)
+        // il percorso intero, con davanti il nome della cartella scelta o dello zip
+        let interi: [[String]] = elementi.map { e in
+            let contenitore = e.archivio.map { Percorsi.nfc(Percorsi.radice(Percorsi.nome(inventario.archivi[$0].nome))) } ?? scelta
+            return [contenitore] + Percorsi.componenti(e.percorsoNFC)
+        }
+        var nuovi: [Posto] = elementi.map { _ in Posto() }
+        let perContenitore = Dictionary(grouping: Array(elementi.indices), by: { elementi[$0].archivio ?? -1 })
+        for indici in perContenitore.values {
+            let struttura = strutturaSenzaTakeout(indici, interi)
+            for k in indici { nuovi[k] = postoSenzaTakeout(k, interi[k], struttura) }
+        }
+        posti = nuovi
+    }
+
+    /// Le cartelle dei servizi di un contenitore senza «Takeout» (percorsi interi).
+    struct StrutturaSenzaTakeout {
+        /// Cartelle che contengono gli album e gli anni di Google Foto, dalla più lunga.
+        var foto: [[String]] = []
+        /// Cartelle con una casella di Gmail.
+        var posta: [[String]] = []
+        /// Cartelle che fanno da «Takeout», dalla più lunga.
+        var radici: [[String]] = []
+    }
+
+    func strutturaSenzaTakeout(_ indici: [Int], _ interi: [[String]]) -> StrutturaSenzaTakeout {
+        func inizia(_ percorso: [String], con prima: [String]) -> Bool {
+            percorso.count >= prima.count && Array(percorso.prefix(prima.count)) == prima
+        }
+        func dallaPiuLunga(_ a: [String], _ b: [String]) -> Bool {
+            a.count != b.count ? a.count > b.count : a.joined(separator: "/") < b.joined(separator: "/")
+        }
+        var s = StrutturaSenzaTakeout()
+        guard let primo = indici.first else { return s }
+        let contenitore: [String] = [interi[primo][0]]
+
+        // Foto: sopra ogni cartella con file di dati di foto
+        var figlie: [[String]: Set<String>] = [:]
+        for k in indici where infoJSON[k]?.sidecar == true {
+            let cartella = Array(interi[k].dropLast())
+            figlie[Array(cartella.dropLast()), default: []].insert(cartella[cartella.count - 1])
+        }
+        // file di dati in cima al contenitore: è un album da solo, oppure è la cartella del servizio con altri album dentro
+        if figlie[[]] != nil, figlie.count > 1 || NomiGoogle.servizioFoto.contains(contenitore[0]) {
+            figlie[[]] = nil
+            if figlie[contenitore] == nil { figlie[contenitore] = [] }
+        }
+        // una cartella dentro un'altra già trovata è un album diviso in sottocartelle, a meno che sia un altro «Google Foto»
+        func certa(_ c: [String]) -> Bool {
+            if let nome = c.last, NomiGoogle.servizioFoto.contains(nome) { return true }
+            return (figlie[c] ?? []).contains(where: { NomiGoogle.eAnno($0) })
+        }
+        let trovate = Array(figlie.keys)
+        s.foto = trovate.filter { c in
+            certa(c) || !trovate.contains(where: { !$0.isEmpty && $0.count < c.count && inizia(c, con: $0) })
+        }.sorted(by: dallaPiuLunga)
+
+        // Posta: la cartella della casella
+        var posta = Set<[String]>()
+        for k in indici where mboxGmail[k] == true { posta.insert(Array(interi[k].dropLast())) }
+        s.posta = posta.sorted(by: dallaPiuLunga)
+
+        // «Takeout» con un altro nome: dentro ci sono almeno due servizi riconosciuti, o la pagina indice di Takeout
+        var candidate = Set<[String]>([contenitore])
+        for c in s.foto + s.posta where c.count > 1 { candidate.insert(Array(c.dropLast())) }
+        s.radici = candidate.filter { r in
+            var servizi = Set<String>()
+            var indice = false
+            for k in indici where inizia(interi[k], con: r) {
+                let c = interi[k]
+                if c.count == r.count + 1 {
+                    if c[r.count] == "archive_browser.html" { indice = true }
+                } else if c.count > r.count + 1 {
+                    let nome = c[r.count]
+                    let sotto = r + [nome]
+                    if NomiGoogle.servizioFoto.contains(nome) || NomiGoogle.servizioPosta.contains(nome)
+                        || NomiGoogle.servizioDrive.contains(nome) || s.foto.contains(sotto) || s.posta.contains(sotto) {
+                        servizi.insert(nome)
+                    }
+                }
+            }
+            return indice || servizi.count >= 2
+        }.sorted(by: dallaPiuLunga)
+        return s
+    }
+
+    /// Il posto di un file (`c`: percorso intero) in un contenitore senza «Takeout».
+    func postoSenzaTakeout(_ k: Int, _ c: [String], _ s: StrutturaSenzaTakeout) -> Posto {
+        let cartella = Array(c.dropLast())
+        func sta(in prima: [String]) -> Bool {
+            cartella.count >= prima.count && Array(cartella.prefix(prima.count)) == prima
+        }
+        if mboxGmail[k] == true {
+            return Posto(sottoTakeout: true, servizio: Self.postaSenzaTakeout, dentro: [c[c.count - 1]])
+        }
+        let foto: [String]? = s.foto.first(where: { sta(in: $0) })
+        // la Posta e il Drive nella cartella che fa da «Takeout» (le foto possono stare in una cartella ancora più dentro)
+        if let r = s.radici.first(where: { sta(in: $0) }) {
+            let lunghezzaFoto = foto?.count ?? -1
+            let servizio: String? = c.count > r.count + 1 ? c[r.count] : nil
+            if let nome = servizio, lunghezzaFoto <= r.count {
+                let dentro = Array(c[(r.count + 1)...])
+                if s.posta.contains(r + [nome]) || NomiGoogle.servizioPosta.contains(nome) {
+                    return Posto(sottoTakeout: true, servizio: Self.postaSenzaTakeout, dentro: dentro)
+                }
+                if NomiGoogle.servizioDrive.contains(nome) {
+                    return Posto(sottoTakeout: true, servizio: Self.driveSenzaTakeout, dentro: dentro)
+                }
+            }
+            // gli altri servizi (Calendario, Contatti…), e la pagina indice accanto a loro
+            if foto == nil {
+                guard let nome = servizio else { return Posto(sottoTakeout: true, servizio: nil, dentro: [c[r.count]]) }
+                let nomeServizio = NomiGoogle.servizioFoto.contains(nome) ? Self.fotoSenzaTakeout : nome
+                return Posto(sottoTakeout: true, servizio: nomeServizio, dentro: Array(c[(r.count + 1)...]))
+            }
+        }
+        // accanto alla casella, nella sua cartella (mai la cartella scelta: lì c'è di tutto)
+        if let p = s.posta.first(where: { $0.count > 1 && sta(in: $0) }), p.count > (foto?.count ?? 0) {
+            return Posto(sottoTakeout: true, servizio: Self.postaSenzaTakeout, dentro: Array(c[p.count...]))
+        }
+        if let f = foto {
+            return Posto(sottoTakeout: true, servizio: Self.fotoSenzaTakeout, dentro: Array(c[f.count...]))
+        }
+        if TipiFile.eMedia(elementi[k].estensione) {
+            // dopo la cartella «Google Foto», se c'è; altrimenti dalla cartella scelta (o dallo zip) in giù
+            let da = cartella.lastIndex(where: { NomiGoogle.servizioFoto.contains($0) }) ?? 0
+            return Posto(sottoTakeout: true, servizio: Self.fotoSenzaTakeout, dentro: Array(c[(da + 1)...]))
+        }
+        return Posto()
     }
 
     // MARK: - lettura dei contenuti che servono
@@ -159,7 +327,7 @@ struct Lavoro {
                         letturaFallita.append(e.percorsoNFC)
                     }
                 }
-            case "ics" where !fuori, "vcf" where !fuori:
+            case "ics", "vcf":
                 if let b = leggi(e, massimo: 512) {
                     let s = String(decoding: b, as: UTF8.self)
                     if s.contains("BEGIN:VCALENDAR") { contenutoServizio[i] = "calendario" }
@@ -191,10 +359,11 @@ struct Lavoro {
         i.elementi = elementi.count
         i.librerieFoto = inventario.librerieFoto.count
         for a in inventario.archivi {
-            let nome = Percorsi.nome(a.nome)
+            let nome = SequenzaParti.nomeCompleto(Percorsi.nome(a.nome))
             if SequenzaParti.eNomeTakeout(nome) { i.zipConNomeTakeout += 1 }
             if SequenzaParti.eNomeICloud(nome) { i.zipConNomeICloud += 1 }
         }
+        let sceltaDaICloudWeb = SequenzaParti.eNomeICloudWeb(Percorsi.nfc(inventario.cartella.lastPathComponent))
         let mediaPerCartella = Dictionary(grouping: elementi.indices.filter { TipiFile.eMedia(elementi[$0].estensione) },
                                           by: { elementi[$0].cartella })
         for (k, e) in elementi.enumerated() {
@@ -202,6 +371,10 @@ struct Lavoro {
             if TipiFile.eMedia(e.estensione) { i.media += 1 }
             if infoJSON[k]?.sidecar == true { i.jsonFotoGoogle += 1 }
             if mboxGmail[k] == true { i.mboxGmail += 1 }
+            if p.sottoTakeout && senzaTakeout {
+                i.senzaTakeout += 1
+                continue
+            }
             if p.sottoTakeout {
                 i.fileSottoTakeout += 1
                 if p.servizio == nil && e.nome == "archive_browser.html" { i.archiveBrowser += 1 }
@@ -229,7 +402,13 @@ struct Lavoro {
                     i.xmpAccanto += 1
                 }
             default:
-                if TipiFile.eMedia(e.estensione) && Self.inAnnoMeseGiorno(componenti) { i.mediaInAnnoMeseGiorno += 1 }
+                guard TipiFile.eMedia(e.estensione) else { break }
+                if Self.inAnnoMeseGiorno(componenti) { i.mediaInAnnoMeseGiorno += 1 }
+                let zip = e.archivio.map { Percorsi.nome(inventario.archivi[$0].nome) }
+                if (zip.map { SequenzaParti.eNomeICloudWeb($0) } ?? sceltaDaICloudWeb)
+                    || componenti.dropLast().contains(where: { SequenzaParti.eNomeICloudWeb($0) }) {
+                    i.mediaICloudWeb += 1
+                }
             }
         }
         indizi = i
@@ -277,6 +456,7 @@ struct Lavoro {
     func riepilogoGoogle() -> RiepilogoGoogle {
         var r = RiepilogoGoogle()
         let g = serviziGoogle()
+        r.senzaTakeout = senzaTakeout
         r.fileFuoriTakeout = g.fuoriTakeout.count
         r.fileTakeout = g.radiceTakeout.count
         if let s = g.foto { r.foto = riepilogoFoto(servizio: s, indici: g.perServizio[s]!, da: g.fotoDa) }
@@ -586,6 +766,21 @@ struct Lavoro {
         default: break
         }
 
+        if !inventario.librerieFoto.isEmpty && riconoscimento.formaICloud != .libreriaFoto {
+            aggiungi(.avviso, "libreria-foto-accanto", inventario.librerieFoto.count,
+                     "C'è anche una libreria di Foto del Mac (.photoslibrary): non la apro e non la tocco. Per riordinare anche "
+                     + "quelle foto esportale dall'app Foto (File → Esporta) in una cartella e scegli quella.",
+                     inventario.librerieFoto)
+        }
+        let compressi = elementi.filter {
+            $0.archivio == nil && $0.nome.lowercased().hasPrefix("takeout-") && ["tgz", "gz", "tar"].contains($0.estensione)
+        }
+        if !compressi.isEmpty {
+            aggiungi(.avviso, "takeout-non-zip", compressi.count,
+                     "\(Testo.conta(compressi.count, "file di Takeout è", "file di Takeout sono")) in formato .tgz, che non apro. "
+                     + "Aprili con un doppio clic (diventano cartelle) e analizza di nuovo.", compressi.map(\.percorsoNFC))
+        }
+
         // parti
         let takeout = inventario.parti.filter { $0.tipo == .takeout }
         if takeout.count > 1 {
@@ -622,7 +817,7 @@ struct Lavoro {
                 aggiungi(.grave, "zip-troncato", 1,
                          "Il file «\(Percorsi.nome(a.nome))» è incompleto: si è interrotto durante lo scaricamento. "
                          + "Ne ho recuperato \(Testo.conta(n, "file", "file")). Ti consiglio di scaricarlo di nuovo"
-                         + (SequenzaParti.eNomeTakeout(Percorsi.nome(a.nome)) ? " (gli archivi di Takeout scadono dopo circa 7 giorni)." : "."),
+                         + (SequenzaParti.eNomeTakeout(SequenzaParti.nomeCompleto(Percorsi.nome(a.nome))) ? " (gli archivi di Takeout scadono dopo circa 7 giorni)." : "."),
                          [a.nome])
             case .illeggibile:
                 aggiungi(.grave, "zip-illeggibile", 1,
@@ -694,8 +889,8 @@ struct Lavoro {
             if f.abbinamento.senzaDati > 0 {
                 aggiungi(.info, "foto-senza-dati", f.abbinamento.senzaDati,
                          "\(Testo.conta(f.abbinamento.senzaDati, "foto o video non ha", "foto o video non hanno")) il file di dati (JSON): "
-                         + "per la data userò le altre fonti (la foto con lo stesso nome, la data nel nome del file); "
-                         + "senza nessuna data va in «Senza data».", f.abbinamento.esempiSenzaDati)
+                         + "per la data userò le altre fonti (la foto con lo stesso nome, la data dentro il file o nel suo nome, "
+                         + "l'anno della cartella); senza nessuna data va in «Senza data».", f.abbinamento.esempiSenzaDati)
             }
             // file di dati che non si leggono: la foto c'è e il suo file di dati pure, ma la data non si conosce
             let illeggibili = elementi.indices.filter { posti[$0].servizio == f.cartella && datiIlleggibili($0) }
@@ -704,7 +899,8 @@ struct Lavoro {
                 aggiungi(.avviso, "dati-illeggibili", illeggibili.count,
                          "\(Testo.conta(illeggibili.count, "file di dati (JSON) delle foto non si legge", "file di dati (JSON) delle foto non si leggono")) "
                          + "(per esempio contenuto rovinato o file troppo grande): per la data di quelle foto userò le altre fonti "
-                         + "(la foto con lo stesso nome, la data nel nome del file); senza nessuna data vanno in «Senza data». "
+                         + "(la foto con lo stesso nome, la data dentro il file o nel suo nome, l'anno della cartella); "
+                         + "senza nessuna data vanno in «Senza data». "
                          + (uno ? "Il file di dati lo conservo comunque." : "I file di dati li conservo comunque."),
                          illeggibili.map { elementi[$0].percorsoNFC })
             }
@@ -734,7 +930,7 @@ struct Lavoro {
             if let s = i.senzaRiga, s > 0 {
                 aggiungi(.info, "foto-senza-riga", s,
                          "\(Testo.conta(s, "foto o video non è", "foto o video non sono")) in «Photo Details.csv»: per la data userò "
-                         + "le cartelle anno/mese/giorno o il nome del file; senza nessuna data va in «Senza data».")
+                         + "le cartelle anno/mese/giorno, la data dentro il file o il nome; senza nessuna data va in «Senza data».")
             }
             if let s = i.righeSenzaFile, s > 0 {
                 aggiungi(.info, "righe-senza-file", s,

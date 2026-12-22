@@ -7,6 +7,7 @@
 // Si pianificano Google Takeout (Foto, Posta, Drive, Documenti, Altro) e le copie di iCloud Foto (passo 8,
 // PianificatoreICloud.swift): le due procedure passano dalle stesse fasi (destino di ogni file → doppioni per contenuto →
 // dati accanto alla foto → nomi → viste → conti) e non si mescolano mai (una cartella mista si rifiuta).
+// Una cartella di foto e video qualsiasi segue la stessa strada di iCloud Foto, con le sole date dei file.
 // La libreria di Foto del Mac (.photoslibrary) non si apre: il piano dice come esportarla.
 
 import Foundation
@@ -152,7 +153,8 @@ struct Pianificazione {
         }
         compatibili = opzioni.nomiCompatibili ?? EsameDestinazione.vuoleNomiCompatibili(destinazione?.tipoVolume)
         let registrate = OpzioniRegistrate(schemaFoto: opzioni.schemaFoto, fusoOrario: opzioni.fusoOrario.identifier,
-                                           nomiCompatibili: compatibili, regoleContesto: opzioni.regoleContesto)
+                                           nomiCompatibili: compatibili, regoleContesto: opzioni.regoleContesto,
+                                           tipo: opzioni.analisi.tipoForzato)
         guard Pianificatore.siRiordina(analisi.riconoscimento) else { return pianoNonPronto(registrate) }
 
         // le stesse fasi per i due tipi: destino di ogni file → doppioni per contenuto → dati accanto alla foto →
@@ -288,7 +290,8 @@ struct Pianificazione {
         proposte = elementi.indices.map { _ in Proposta(categoria: .fuoriTakeout, destino: .nonRiconosciuto, percorso: nil, motivo: "") }
 
         // --- date di foto e video (spec § 8.1): JSON → JSON dell'originale / della foto → stessa foto con
-        // lo stesso nome → data nel nome del file → «Senza data»
+        // lo stesso nome → data scritta dentro il file → data nel nome del file → di nuovo lo stesso nome →
+        // solo l'anno, dalla cartella «Foto del 2019» → «Senza data»
         var date: [Int: DataFoto] = [:]
         var partner = Set<Int>()
         if let f = foto {
@@ -317,22 +320,42 @@ struct Pianificazione {
             // stesso scatto, stesso nome nella stessa cartella (RAW + JPEG, Live Photo senza abbinamento); la cartella è
             // quella dentro il servizio, così «Takeout/…» e «Takeout 2/…» (zip estratti dal Mac) sono la stessa
             let perNome = Dictionary(grouping: f.media, by: { "\(lavoro.cartellaNelServizio($0))/\(Percorsi.radice(elementi[$0].nome))" })
-            for k in f.media where date[k] == nil {
-                let chiave = "\(lavoro.cartellaNelServizio(k))/\(Percorsi.radice(elementi[k].nome))"
-                if let c = perNome[chiave]?.first(where: { $0 != k && date[$0] != nil && date[$0]!.fonte != .stessoNome }),
-                   let d = date[c] {
-                    date[k] = DataFoto(giorno: d.giorno, fonte: .stessoNome, istante: d.istante, da: c + 1)
-                    if partner.contains(c) { partner.insert(k) }
+            func prendiDalloStessoNome() {
+                for k in f.media where date[k] == nil {
+                    let chiave = "\(lavoro.cartellaNelServizio(k))/\(Percorsi.radice(elementi[k].nome))"
+                    if let c = perNome[chiave]?.first(where: { $0 != k && date[$0] != nil && date[$0]!.fonte != .stessoNome }),
+                       let d = date[c] {
+                        date[k] = DataFoto(giorno: d.giorno, fonte: .stessoNome, istante: d.istante, da: c + 1)
+                        if partner.contains(c) { partner.insert(k) }
+                    }
                 }
             }
-            // data scritta dentro il file (EXIF, o creazione del video) dopo il JSON e lo stesso nome, prima della data nel
-            // nome. Si legge solo l'inizio delle foto che restano senza data, anche nelle stime: così i conti coincidono.
+            prendiDalloStessoNome()
+            // l'anno della cartella («Foto del 2019»): Google la fa con la data di scatto che conosce. Il 1970 non vale:
+            // è dove finisce chi una data non ce l'ha.
+            func annoDellaCartella(_ k: Int) -> Int? {
+                let sotto = lavoro.sottocartellaFoto(k)
+                guard f.tipoDi[sotto] == .anno, let a = NomiGoogle.anno(sotto), a != 1970 else { return nil }
+                return a
+            }
+            // data scritta dentro il file dopo il JSON e lo stesso nome, prima della data nel nome: si leggono solo le foto
+            // rimaste senza data. Se il file dice solo quando è stato creato o modificato (non quando è stato scattato) e
+            // non va d'accordo con l'anno della cartella, vale la cartella: è la data di un'esportazione.
             for k in f.media where date[k] == nil {
-                if let d = dataDentroIlFile(k) { date[k] = d }
+                guard let t = dataDentroIlFile(k) else { continue }
+                if !t.sicura, let anno = annoDellaCartella(k), !Self.concorda(t.giorno, anno: anno) { continue }
+                date[k] = DataFoto(giorno: t.giorno.testo, fonte: .dentroIlFile, istante: t.istante, da: nil)
             }
             for k in f.media where date[k] == nil {
                 if let g = DataNelNome.giorno(elementi[k].nome) {
                     date[k] = DataFoto(giorno: g.testo, fonte: .nomeFile, istante: nil, da: nil)
+                }
+            }
+            // il video di una Live Photo, o il RAW, accanto a una foto che ha appena avuto la sua data
+            prendiDalloStessoNome()
+            for k in f.media where date[k] == nil {
+                if let anno = annoDellaCartella(k) {
+                    date[k] = DataFoto(giorno: String(format: "%04d", anno), fonte: .cartellaAnno, istante: nil, da: nil)
                 }
             }
         }
@@ -343,7 +366,8 @@ struct Pianificazione {
             if !posto.sottoTakeout {
                 p = Proposta(categoria: .fuoriTakeout, destino: .nonRiconosciuto,
                              percorso: [NomiRisultato.daControllare] + Percorsi.componenti(e.percorsoNFC),
-                             motivo: "è fuori dalla cartella «Takeout»: non so a che servizio appartiene, lo metto da parte")
+                             motivo: (lavoro.senzaTakeout ? "non sta con le foto, la posta o gli altri file di Google"
+                                      : "è fuori dalla cartella «Takeout»") + ": non so a che servizio appartiene, lo metto da parte")
             } else if let s = posto.servizio {
                 if s == servizi.foto, let f = foto {
                     p = propostaFoto(k, f: f, date: date, partner: partner)
@@ -420,19 +444,21 @@ struct Pianificazione {
                 if partner.contains(k) { percorso.append(NomiRisultato.partner); separata = "è condivisa dal partner" }
             }
             let data = date[k]
+            // perché manca il giorno: il file di dati manca, non si legge, oppure si legge ma non ha la data
+            let mancante = (jsonSenzaData[k].map {
+                "il file di dati (JSON) abbinato " + ($0 ? "non si legge" : "non ha la data di scatto")
+            } ?? "niente file di dati con la data di scatto") + ", e non c'è una data né dentro il file né nel nome"
             var motivo: String
             if let d = data, let g = Giorno(testo: d.giorno) {
                 percorso += opzioni.schemaFoto.cartelle(g)
                 motivo = "\(video ? "video" : "foto") con data \(g.esteso), " + Self.descrizione(d.fonte)
+            } else if let anno = data?.soloAnno {
+                percorso += opzioni.schemaFoto.cartelle(soloAnno: anno)
+                motivo = "\(video ? "video" : "foto") di cui si sa solo l'anno, il \(anno), "
+                    + Self.descrizione(.cartellaAnno) + ": " + mancante
             } else {
                 percorso.append(NomiRisultato.senzaData)
-                // il motivo vero: il file di dati manca, non si legge, oppure si legge ma non ha la data
-                if let illeggibile = jsonSenzaData[k] {
-                    motivo = "\(video ? "video" : "foto") senza data: il file di dati (JSON) abbinato "
-                        + (illeggibile ? "non si legge" : "non ha la data di scatto") + " e nel nome non c'è una data"
-                } else {
-                    motivo = "\(video ? "video" : "foto") senza data: niente file di dati con la data di scatto, nessuna data dentro il file e nessuna data nel nome"
-                }
+                motivo = "\(video ? "video" : "foto") senza data: " + mancante
             }
             if let s = separata { motivo += "; \(s): la tengo separata dalle altre" }
             percorso.append(e.nome)
@@ -479,10 +505,11 @@ struct Pianificazione {
         case .jsonOriginale: return "presa dal file di dati dell'originale: è una versione modificata"
         case .jsonCompagna: return "presa dal file di dati della foto: è il video di una Live Photo"
         case .stessoNome: return "presa dalla foto con lo stesso nome nella stessa cartella (stesso scatto, per esempio RAW + JPEG)"
-        case .dentroIlFile: return "scritta dentro il file (la data di scatto dell'EXIF, o quella di creazione di un video)"
+        case .dentroIlFile: return "scritta dentro il file (l'EXIF di una foto, la data di ripresa di un video)"
         case .nomeFile: return "scritta nel nome del file"
+        case .cartellaAnno: return "preso dal nome della cartella in cui stava"
         case .csvApple: return "presa dalla sua riga di «Photo Details.csv» (originalCreationDate, in UTC)"
-        case .cartellaGiorno: return "presa dalle cartelle anno/mese/giorno in cui stava (come le scrive icloudpd)"
+        case .cartellaGiorno: return "presa dai nomi delle cartelle in cui stava"
         case .stessoScatto: return "presa dall'altro file dello stesso scatto (Live Photo o versione modificata): restano insieme"
         }
     }
@@ -493,13 +520,18 @@ struct Pianificazione {
     func chiaveOrdine(_ k: Int) -> ChiaveOrdine {
         let p = proposte[k]
         let e = elementi[k]
+        var senzaData = 0   // 0 giorno conosciuto, 1 solo l'anno, 2 nessuna data
+        if p.categoria == .foto || p.categoria == .video {
+            if let d = p.data { senzaData = d.soloAnno == nil ? 0 : 1 } else { senzaData = 2 }
+        }
         return ChiaveOrdine(percorso: p.percorso.map(NomiSicuri.chiave) ?? "", area: p.area.rawValue,
-                            senzaData: p.data == nil && (p.categoria == .foto || p.categoria == .video) ? 1 : 0,
+                            senzaData: senzaData,
                             rango: p.rango, origine: p.origine ?? e.percorsoNFC, archivio: e.archivio ?? -1, indice: k)
     }
 
     /// Precedenza fra copie identiche: prima l'albero delle foto, poi le foto separate, poi Drive;
-    /// prima chi ha una data; poi le cartelle per anno, la radice, gli album; poi il percorso originale.
+    /// prima chi ha il giorno, poi chi ha solo l'anno; poi le cartelle per anno, la radice, gli album; poi il percorso
+    /// originale.
     func precede(_ a: Int, _ b: Int) -> Bool {
         let x = chiaveOrdine(a), y = chiaveOrdine(b)
         return (x.area, x.senzaData, x.rango, x.origine, x.archivio, x.indice)
@@ -671,13 +703,43 @@ struct Pianificazione {
         return true
     }
 
-    /// La data scritta dentro il file (EXIF o creazione del video), dai primi byte del file. Nil se non c'è o non si legge.
-    /// Non passa dalla barra: è una lettura piccola, fatta prima dei doppioni.
-    func dataDentroIlFile(_ k: Int) -> DataFoto? {
+    /// La data scritta dentro il file. Nil se non c'è, se non si legge o se la persona chiede di fermarsi. Non passa dalla
+    /// barra: di ogni file si leggono pochi KB, prima dei doppioni. Nella stima dei conti non si legge niente.
+    mutating func dataDentroIlFile(_ k: Int) -> DataNelFile.Trovata? {
         let e = elementi[k]
-        guard DataNelFile.estensioni.contains(e.estensione),
-              let byte = try? lavoro.lettore.leggi(e, massimo: DataNelFile.byteDaLeggere) else { return nil }
-        return DataNelFile.dataFoto(byte, estensione: e.estensione, fuso: opzioni.fusoOrario)
+        let fuso = opzioni.fusoOrario
+        guard !opzioni.soloStima, DataNelFile.estensioni.contains(e.estensione), !fermaSeRichiesto() else { return nil }
+        let lettore = lavoro.lettore
+        if lettore.siLeggeASalti(e) {
+            return try? lettore.conSalti(e) { DataNelFile.trova($0, fuso: fuso) }
+        }
+        // compresso in uno zip: si legge solo in avanti. Prima l'inizio, che di solito basta
+        guard let inizio = try? lettore.leggi(e, massimo: DataNelFile.byteDaLeggere),
+              let formato = DataNelFile.formato(inizio) else { return nil }
+        switch formato {
+        case .jpeg:
+            return DataNelFile.exifJPEG(inizio)
+        case .video:
+            var cercatore = CercatoreMoov()
+            let controllo = opzioni.controllo
+            try? lettore.scorri(e) { pezzo in
+                if controllo?.fermatoChiesto == true { return false }
+                return cercatore.aggiungi(pezzo)
+            }
+            return DataNelFile.dataVideo(moov: SorgenteByte(cercatore.moov), fuso: fuso)
+        case .heif, .png, .webp, .tiff:
+            if let t = DataNelFile.trova(SorgenteByte(inizio), fuso: fuso) { return t }
+            guard e.dimensione > UInt64(inizio.count), e.dimensione <= DataNelFile.massimoImmagine,
+                  let tutto = try? lettore.leggi(e) else { return nil }
+            return DataNelFile.trova(SorgenteByte(tutto), fuso: fuso)
+        }
+    }
+
+    /// Un giorno va d'accordo con l'anno di una cartella? Google conta gli anni delle sue in UTC: la notte di capodanno il
+    /// giorno può essere dell'anno accanto.
+    static func concorda(_ g: Giorno, anno: Int) -> Bool {
+        g.anno == anno || (g.anno == anno - 1 && g.mese == 12 && g.giorno == 31)
+            || (g.anno == anno + 1 && g.mese == 1 && g.giorno == 1)
     }
 
     /// Un file letto tutto (CRC o impronta): avanti la barra.
@@ -939,6 +1001,14 @@ struct Pianificazione {
             let senza = voci.filter { ($0.categoria == .foto || $0.categoria == .video) && $0.data == nil && $0.a != nil }
             aggiungi(.info, "foto-senza-data", c.fotoSenzaData, "\(Testo.conta(c.fotoSenzaData, "foto o video è", "foto o video sono")) senza data: "
                      + "\(c.fotoSenzaData == 1 ? "lo metto" : "li metto") in \(NomiRisultato.foto)/\(NomiRisultato.senzaData).", senza.map(\.da))
+        }
+        let soloAnno = voci.filter { $0.data?.soloAnno != nil && $0.a != nil }
+        if !soloAnno.isEmpty {
+            let dove = opzioni.schemaFoto == .anno ? "nella cartella dell'anno"
+                : "in «\(NomiRisultato.senzaMese)», dentro la cartella dell'anno"
+            aggiungi(.info, "foto-solo-anno", soloAnno.count,
+                     "Di \(Testo.conta(soloAnno.count, "foto o video si sa", "foto o video si sa")) solo l'anno, dal nome della cartella: "
+                     + (soloAnno.count == 1 ? "lo metto " : "li metto ") + dove + ".", soloAnno.map(\.da))
         }
         let doppioni = c.perDestino[TipoDestino.doppione.rawValue]?.file ?? 0
         if doppioni > 0 {

@@ -208,7 +208,7 @@ final class JsonAbbinamentoTests: XCTestCase {
 
         let p = try Pianificatore.pianifica(cartella: c.url, opzioni: opzioniUTC())
         let v = try voce(p, "IMG_0300.JPG")
-        XCTAssertEqual(v.a, "Foto/\(NomiRisultato.senzaData)/IMG_0300.JPG")
+        XCTAssertEqual(v.a, "Foto/2022/\(NomiRisultato.senzaMese)/IMG_0300.JPG", "resta l'anno della cartella")
         XCTAssertTrue(v.motivo.contains("non si legge"), v.motivo)
         XCTAssertFalse(v.motivo.contains("niente file di dati"), v.motivo)
         XCTAssertEqual(try voce(p, "IMG_0301.JPG").a, "Foto/2022/2022-03/IMG_0301.JPG")
@@ -236,7 +236,7 @@ final class JsonAbbinamentoTests: XCTestCase {
 
         let p = try Pianificatore.pianifica(cartella: c.url, opzioni: opzioniUTC())
         let v = try voce(p, "IMG_0400.JPG")
-        XCTAssertEqual(v.a, "Foto/\(NomiRisultato.senzaData)/IMG_0400.JPG")
+        XCTAssertEqual(v.a, "Foto/2021/\(NomiRisultato.senzaMese)/IMG_0400.JPG", "resta l'anno della cartella")
         XCTAssertTrue(v.motivo.contains("non ha la data di scatto"), v.motivo)
         XCTAssertEqual(try voce(p, "IMG_0401.JPG").a, "Foto/2021/2021-06/IMG_0401.JPG")
         withExtendedLifetime(c) {}

@@ -1,13 +1,14 @@
 // main.swift — comando di riga «riordino».
 //
-//   riordino analizza <cartella> [--json]
-//   riordino anteprima <cartella> [--destinazione <cartella>] [--json]
+//   riordino analizza <cartella> [--tipo google|icloud] [--json]
+//   riordino anteprima <cartella> [--destinazione <cartella>] [--json] [--tipo google|icloud]
 //                      [--schema anno|anno-mese|anno-mese-giorno] [--fuso <fuso orario>] [--nomi-compatibili]
 //   riordino copia <cartella> --destinazione <cartella> [--json]
-//                  [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
+//                  [--tipo …] [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
 //   riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
-//                     [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
+//                     [--tipo …] [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
 //   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json] [--prova <N>]
+//   riordino accetta --destinazione <cartella> [--json]
 //
 // «analizza» stampa la scheda «Cosa c'è nel tuo backup»; «anteprima» stampa il piano del riordino
 // (dove andrebbe ogni file), in parole o in JSON. Nessuno dei due scrive qualcosa: né nel backup,
@@ -15,6 +16,8 @@
 // «copia» esegue il piano in modalità «copia nuova» (spec § 9.1): scrive il risultato SOLO nella destinazione
 // (vuota o nuova), con il registro e il rapporto in <destinazione>/.riordino/. Il backup si legge soltanto.
 // Rilanciato sulla stessa destinazione riprende da dove era rimasto (senza opzioni usa quelle registrate).
+// --tipo dice che backup è, quando il riconoscimento non è giusto o non riesce («icloud» vale anche per una cartella di
+// foto qualsiasi): la scelta si registra con le altre opzioni.
 // --prova <N> (solo per le prove, non è nell'aiuto): scrive N file e si ferma a metà del successivo, come se
 // mancasse la corrente; esce con 6 e lascia il registro e il temporaneo come li lascerebbe un'interruzione vera.
 // «annulla» toglie dalla destinazione quello che ci ha scritto la copia nuova (spec § 4.2), leggendo il registro:
@@ -22,6 +25,9 @@
 // --si toglie davvero, un file alla volta, solo se è ancora quello scritto e se l'originale è ancora nel backup,
 // uguale. Il backup si legge soltanto; --backup serve se nel frattempo è stato spostato. Rilanciato, riprende.
 // Con --prova <N> si ferma dopo N file tolti (esce con 6), come se mancasse la corrente.
+// «accetta» segna che la persona ha controllato il risultato (spec § 12): scrive l'ora nel registro e in
+// «RAPPORTO.html». Non toglie nulla, non impedisce di annullare e non cancella il backup. Esce con 0, o con 1 se non
+// c'è niente da accettare o il lavoro non è finito.
 // «sulposto» riordina DENTRO il backup (spec § 9.2-9.4, passo 6): il risultato va in una cartella figlia diretta
 // della cartella del backup, sullo stesso disco. I file sciolti si spostano (rinomina esclusiva, mai copia e
 // cancella), gli zip si svuotano uno alla volta (ogni file scritto e verificato) e uno zip si toglie solo se tutto
@@ -30,8 +36,9 @@
 // RIORDINA non tocca nulla ed esce con 1. «annulla» sulla stessa destinazione rimette nel backup i file spostati
 // e quelli degli zip tolti (in «Takeout ripristinato», o «iCloud ripristinato» per una copia di iCloud Foto, come
 // cartelle: gli zip tolti non tornano zip).
-// Dal passo 8 tutti i comandi valgono anche per le copie di iCloud Foto (privacy.apple.com, icloudpd, esportazione
-// dall'app Foto): stesse fasi, stesso registro, stessa verifica, stesso annullamento.
+// Dal passo 8 tutti i comandi valgono anche per le copie di iCloud Foto (privacy.apple.com, icloudpd, iCloud.com,
+// esportazione dall'app Foto) e per una cartella di foto e video qualsiasi: stesse fasi, stesso registro, stessa
+// verifica, stesso annullamento.
 //
 // Codici di uscita (gli stessi per tutti i comandi, dove hanno senso):
 //   0  tutto bene: backup riconosciuto (analizza); piano pronto (anteprima); copia finita e verificata (copia);
@@ -66,14 +73,19 @@ let aiuto = """
 Riordino Backup — analisi, anteprima, copia nuova e riordino sul posto.
 
 Uso:
-  riordino analizza <cartella> [--json]
+  riordino analizza <cartella> [--tipo google | icloud] [--json]
   riordino anteprima <cartella> [--destinazione <cartella>] [--json]
   riordino copia <cartella> --destinazione <cartella> [--json]
   riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json]
+  riordino accetta --destinazione <cartella> [--json]
 
-  <cartella>        la cartella con il backup (zip di Google Takeout o copia di iCloud Foto)
+  <cartella>        la cartella con il backup (zip di Google Takeout, copia di iCloud Foto, o una cartella
+                    di foto e video)
   --json            scrive il risultato in JSON invece che in parole
+  --tipo google | icloud
+                    dici tu che backup è, se il tipo riconosciuto non è giusto (per tutti i comandi tranne
+                    annulla); icloud vale anche per una cartella di foto e video qualsiasi
   --destinazione    dove va il risultato. Con anteprima la leggo soltanto (spazio libero, se è
                     vuota; può anche non esistere ancora). Con copia ci scrivo il risultato:
                     deve essere vuota, o non esistere ancora, o contenere la copia da riprendere
@@ -95,6 +107,11 @@ Annullare una copia nuova: «riordino annulla --destinazione <cartella>» mostra
 tolgo davvero, uno alla volta, solo se sono ancora quelli scritti e se l'originale è ancora nel
 backup, uguale; i file che non ha scritto il programma restano. Il registro e i rapporti restano
 in <destinazione>/.riordino/. Se il backup è stato spostato: --backup <cartella>.
+
+Alla fine della copia e del riordino sul posto nel risultato c'è RAPPORTO.html: si apre con il
+browser e dice cosa è stato fatto, cosa controllare e cosa fare adesso. Dopo aver controllato,
+«riordino accetta --destinazione <cartella>» segna «Accetto il risultato» con l'ora: non toglie
+nulla, non impedisce di annullare e non cancella il backup.
 
 Riordino sul posto (lavora DENTRO il backup, sullo stesso disco, senza fare una seconda copia):
 il risultato va in una cartella nuova dentro la cartella del backup, per esempio
@@ -149,13 +166,23 @@ func valore(di nome: String, in argomenti: inout [String]) -> String? {
     return v
 }
 
+/// Toglie dagli argomenti «--tipo google|icloud»: il tipo di backup scelto dall'utente.
+func tipoIndicato(in argomenti: inout [String]) -> TipoBackup? {
+    guard let t = valore(di: "--tipo", in: &argomenti) else { return nil }
+    switch t.lowercased() {
+    case "google": return .googleTakeout
+    case "icloud": return .iCloudFoto
+    default: esci("Tipo sconosciuto «\(t)»: scegli fra google e icloud.", codice: 1)
+    }
+}
+
 var argomenti = Array(CommandLine.arguments.dropFirst())
 if argomenti.isEmpty || argomenti.contains("-h") || argomenti.contains("--help") || argomenti.first == "aiuto" {
     print(aiuto)
     exit(argomenti.isEmpty ? 1 : 0)
 }
 let comando = argomenti.removeFirst()
-guard ["analizza", "anteprima", "copia", "sulposto", "annulla"].contains(comando) else {
+guard ["analizza", "anteprima", "copia", "sulposto", "annulla", "accetta"].contains(comando) else {
     esci("Comando sconosciuto. Scrivi «riordino --help» per l'aiuto.", codice: 1)
 }
 let inJSON = argomenti.contains("--json")
@@ -164,12 +191,14 @@ argomenti.removeAll { $0 == "--json" }
 // MARK: - analizza
 
 if comando == "analizza" {
+    var opzioniAnalisi = OpzioniAnalisi()
+    opzioniAnalisi.tipoForzato = tipoIndicato(in: &argomenti)
     guard argomenti.count == 1, !argomenti[0].hasPrefix("--") else {
         esci("Indica una sola cartella. Esempio: riordino analizza ~/Downloads/Takeout", codice: 1)
     }
     let analisi: Analisi
     do {
-        analisi = try Analizzatore.analizza(cartella: percorso(argomenti[0]))
+        analisi = try Analizzatore.analizza(cartella: percorso(argomenti[0]), opzioni: opzioniAnalisi)
     } catch {
         esci("\(error)", codice: 1)
     }
@@ -216,9 +245,43 @@ if comando == "annulla" {
     exit(r.codice)
 }
 
+// MARK: - accetta
+
+if comando == "accetta" {
+    guard let d = valore(di: "--destinazione", in: &argomenti), argomenti.isEmpty else {
+        esci("Indica la cartella del risultato: riordino accetta --destinazione <cartella>", codice: 1)
+    }
+    let dest = percorso(d)
+    let ora: String
+    do {
+        ora = try Accettazione.registra(destinazione: dest)
+    } catch {
+        esci("\(error)", codice: 1)
+    }
+    let pagina = dest.appendingPathComponent(RapportoHTML.nomeFile)
+    // la pagina può non riportarla: l'utente l'ha cambiata, o il disco è pieno
+    let nellaPagina = (try? String(contentsOf: pagina, encoding: .utf8))?.contains(ora) ?? false
+    struct Accettato: Encodable {
+        let accettato: String
+        let nelRapporto: Bool
+    }
+    if inJSON {
+        scriviJSON(Accettato(accettato: ora, nelRapporto: nellaPagina))
+    } else {
+        print("Risultato accettato (\(ora)). Ho solo segnato che hai controllato: non ho tolto nulla, si può ancora "
+              + "annullare e il backup non è stato cancellato.")
+        if !nellaPagina {
+            print("«\(RapportoHTML.nomeFile)» è rimasto com'era: l'accettazione è scritta nel registro.")
+        }
+    }
+    exit(0)
+}
+
 // MARK: - anteprima e copia
 
 var opzioni = OpzioniPiano()
+let tipoScelto = tipoIndicato(in: &argomenti)
+opzioni.analisi.tipoForzato = tipoScelto
 if let d = valore(di: "--destinazione", in: &argomenti) { opzioni.destinazione = percorso(d) }
 let schemaIndicato = valore(di: "--schema", in: &argomenti)
 if let s = schemaIndicato {
@@ -233,6 +296,15 @@ if let f = fusoIndicato {
         esci("Fuso orario sconosciuto «\(f)». Esempio: Europe/Rome.", codice: 1)
     }
     opzioni.fusoOrario = fuso
+}
+/// Le opzioni della prima volta, tranne quelle indicate in questo comando.
+func riprendi(_ registrate: OpzioniRegistrate) {
+    let indicate = opzioni
+    opzioni.usa(registrate)
+    if schemaIndicato != nil { opzioni.schemaFoto = indicate.schemaFoto }
+    if fusoIndicato != nil { opzioni.fusoOrario = indicate.fusoOrario }
+    if indicate.nomiCompatibili != nil { opzioni.nomiCompatibili = indicate.nomiCompatibili }
+    if tipoScelto != nil { opzioni.analisi.tipoForzato = tipoScelto }
 }
 if argomenti.contains("--nomi-compatibili") {
     opzioni.nomiCompatibili = true
@@ -278,10 +350,7 @@ if comando == "sulposto" {
     }
     // ripresa: le opzioni non indicate sono quelle registrate la prima volta (il piano è quello salvato)
     if let iniziata = Esecutore.esecuzioneIniziata(destinazione: destinazione), iniziata.modalita == SulPosto.modalita {
-        if schemaIndicato == nil { opzioni.schemaFoto = iniziata.opzioni.schemaFoto }
-        if fusoIndicato == nil, let f = TimeZone(identifier: iniziata.opzioni.fusoOrario) { opzioni.fusoOrario = f }
-        if opzioni.nomiCompatibili == nil { opzioni.nomiCompatibili = iniziata.opzioni.nomiCompatibili }
-        opzioni.regoleContesto = iniziata.opzioni.regoleContesto
+        riprendi(iniziata.opzioni)
         if (LetturaRegistro.leggi(destinazione: destinazione)?.annullamenti ?? 0) == 0 {
             FileHandle.standardError.write(Data("Riprendo il riordino sul posto cominciato il \(iniziata.inizio) (UTC).\n".utf8))
         }
@@ -328,10 +397,7 @@ guard let destinazione = opzioni.destinazione else {
 }
 // ripresa: le opzioni non indicate sono quelle registrate la prima volta (il piano deve essere lo stesso)
 if let iniziata = Esecutore.esecuzioneIniziata(destinazione: destinazione) {
-    if schemaIndicato == nil { opzioni.schemaFoto = iniziata.opzioni.schemaFoto }
-    if fusoIndicato == nil, let f = TimeZone(identifier: iniziata.opzioni.fusoOrario) { opzioni.fusoOrario = f }
-    if opzioni.nomiCompatibili == nil { opzioni.nomiCompatibili = iniziata.opzioni.nomiCompatibili }
-    opzioni.regoleContesto = iniziata.opzioni.regoleContesto
+    riprendi(iniziata.opzioni)
     if (LetturaRegistro.leggi(destinazione: destinazione)?.annullamenti ?? 0) == 0 {
         FileHandle.standardError.write(Data("Riprendo la copia cominciata il \(iniziata.inizio) (UTC).\n".utf8))
     }

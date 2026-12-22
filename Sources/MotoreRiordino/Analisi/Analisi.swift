@@ -49,6 +49,8 @@ public struct RiepilogoGoogle: Codable, Sendable {
     public var fileTakeout = 0
     /// File nella cartella scelta ma fuori da «Takeout/».
     public var fileFuoriTakeout = 0
+    /// La cartella «Takeout» non c'è: i servizi si sono riconosciuti dalla disposizione dei file.
+    public var senzaTakeout = false
 }
 
 public struct RiepilogoFotoGoogle: Codable, Sendable {
@@ -153,5 +155,8 @@ public struct OpzioniAnalisi: Sendable {
     public var contaPosta = true
     /// Legge i primi byte delle foto per scoprire le estensioni sbagliate.
     public var tipoVero = true
+    /// Il tipo scelto dall'utente quando quello riconosciuto non è giusto (Google Takeout o iCloud Foto); nil = lo decide il
+    /// programma.
+    public var tipoForzato: TipoBackup?
     public init() {}
 }

@@ -161,7 +161,9 @@ public struct Inventario: Sendable {
                 continue
             }
             let dimensione = (attributi[.size] as? NSNumber)?.uint64Value ?? 0
-            if Percorsi.estensione(nome) == "zip" {
+            if Percorsi.estensione(nome) == "zip"
+                ? !Inventario.eZipDellUtente(relativo, cartella: cartella)
+                : SequenzaParti.forseZipInterrotto(nome) && Inventario.cominciaComeZip(cartella.appendingPathComponent(relativo)) {
                 zip.append((relativo, dimensione))
             } else {
                 sciolti.append((relativo, dimensione, attributi[.modificationDate] as? Date))
@@ -211,6 +213,26 @@ public struct Inventario: Sendable {
             if let k = parte(nome), parti.contains(k) { return false }
             return true
         }
+    }
+
+    /// Uno zip che è un documento dell'utente e non un pezzo del backup: sta già dentro la cartella di un servizio di un
+    /// Takeout estratto (di solito Drive) e non ha il nome di una parte. Si tratta come ogni altro file: non si apre e si
+    /// tiene intero. Gli zip accanto alle cartelle si aprono, qualunque nome abbiano.
+    static func eZipDellUtente(_ relativo: String, cartella: URL) -> Bool {
+        var c = Percorsi.componenti(Percorsi.nfc(relativo))
+        let nome = c.removeLast()
+        guard !SequenzaParti.eNomeTakeout(nome), !SequenzaParti.eNomeICloud(nome) else { return false }
+        if c.contains(where: { NomiGoogle.servizioDrive.contains($0) }) { return true }
+        c.insert(Percorsi.nfc(cartella.lastPathComponent), at: 0)
+        guard let r = c.firstIndex(where: NomiGoogle.eRadiceTakeout) else { return false }
+        return c.count > r + 1
+    }
+
+    /// Il file comincia come uno zip (firma del primo file)? Solo lettura.
+    static func cominciaComeZip(_ url: URL) -> Bool {
+        guard let f = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? f.close() }
+        return (try? f.read(upToCount: 4)) == Data([0x50, 0x4B, 0x03, 0x04])
     }
 
     /// Vero se la cartella è un risultato del programma (copia nuova o riordino sul posto). Solo lettura.

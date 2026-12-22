@@ -5,13 +5,16 @@
 //
 // I passi:
 //   1 benvenuto      scegli Google Takeout oppure iCloud Foto (mai insieme)
-//   2 cartella       scegli la cartella del backup; analisi e scheda «Cosa c'è nel tuo backup»
+//   2 cartella       scegli la cartella del backup; analisi e scheda «Cosa c'è nel tuo backup» (e, se il tipo
+//                    riconosciuto non è giusto, lo si sceglie a mano)
 //   3 modo           «Copia nuova» (consigliata) oppure «Sul posto», con i conti dello spazio e le avvertenze;
 //                    per «Sul posto» si scrive la parola RIORDINA
 //   4 destinazione   dove va il risultato (sul posto: la cartella «Riordinato» dentro il backup, proposta da sola)
+//                    e le opzioni (divisione delle foto, parole di «Per contesto»)
 //   5 anteprima      l'albero del risultato e i conti, prima di cominciare
 //   6 lavoro         l'esecuzione, con avanzamento, pausa e ripresa
-//   7 fine           i conti prima/dopo, i file da controllare, «Apri la cartella», «Apri il rapporto», «Annulla tutto»
+//   7 fine           i conti prima/dopo, i file da controllare (e «Riprova questi»), «Apri la cartella», «Apri il
+//                    rapporto», «Accetto il risultato», «Annulla tutto»
 //
 // Nessun passo cancella il backup: il motore scrive solo nella destinazione (copia nuova) o sposta dentro il backup
 // con il consenso (sul posto), sempre attraverso il Recinto.
@@ -31,12 +34,21 @@ public enum Procedura: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// Il nome sulle scelte: la procedura di iCloud Foto riordina anche una cartella di foto qualsiasi.
+    public var nomeScelta: String {
+        switch self {
+        case .googleTakeout: return "Google Takeout"
+        case .iCloudFoto: return "iCloud Foto o cartella di foto"
+        }
+    }
+
     public var descrizione: String {
         switch self {
         case .googleTakeout:
             return "Gli zip scaricati da Google (takeout.google.com): foto, posta, Drive e gli altri servizi."
         case .iCloudFoto:
-            return "Le foto e i video scaricati da iCloud: da privacy.apple.com, con icloudpd o esportati dall'app Foto."
+            return "Le foto e i video scaricati da iCloud (da privacy.apple.com, da iCloud.com, con icloudpd o esportati "
+                + "dall'app Foto) oppure una cartella di foto e video qualsiasi."
         }
     }
 
@@ -206,6 +218,12 @@ public struct StatoGuida: Sendable {
     public private(set) var procedura: Procedura?
     public private(set) var backup: URL?
     public private(set) var analisi: Analisi?
+    /// Il tipo di backup scelto a mano; nil se lo decide il programma. Vale per la cartella scelta.
+    public private(set) var tipoForzato: TipoBackup?
+    /// Le opzioni scelte (restano anche ricominciando).
+    public private(set) var scelte = Scelte()
+    /// Le opzioni con cui è cominciato il lavoro che c'è nella cartella del risultato: per riprenderlo valgono quelle.
+    public private(set) var opzioniBloccate: OpzioniRegistrate?
     public private(set) var conti: ContiModi?
     public private(set) var modo: Modo = .copiaNuova
     /// La parola scritta dalla persona (solo per «Sul posto»).
@@ -217,6 +235,14 @@ public struct StatoGuida: Sendable {
     public private(set) var esito: EsitoLavoro?
     /// Un messaggio da mostrare nel passo corrente (rifiuto del motore, errore).
     public var avviso: String?
+    /// Quando è stato accettato il risultato (ora ISO 8601 UTC); nil se non è accettato.
+    public private(set) var accettato: String?
+    /// Si stanno riprovando i file da controllare di un lavoro finito.
+    public private(set) var riprovando = false
+    /// «Riprova questi» premuto ma il lavoro non è ancora ripartito (sul posto manca la parola): si può lasciar stare.
+    public private(set) var riprovaInAttesa = false
+    /// L'esito da cui si è partiti a riprovare: ci si torna se il motore rifiuta o se si lascia stare.
+    private var esitoPrecedente: EsitoLavoro?
 
     public init() {}
 
@@ -225,22 +251,43 @@ public struct StatoGuida: Sendable {
     public mutating func scegliProcedura(_ p: Procedura) {
         guard p != procedura else { return }
         procedura = p
-        conti = nil
-        // si riparte dalla copia nuova: i conti nuovi diranno se proporre il sul posto
-        modo = .copiaNuova
-        destinazione = nil
-        pianoFinale = nil
-        parola = ""
-        avviso = nil
+        // un tipo scelto a mano che contraddice la procedura non vale più: la cartella si riguarda
+        if let t = tipoForzato, Procedura.da(t) != p {
+            tipoForzato = nil
+            analisi = nil
+        }
+        azzeraDopoAnalisi()
     }
 
     public mutating func scegliBackup(_ url: URL) {
         backup = url
         analisi = nil
+        tipoForzato = nil
+        azzeraDopoAnalisi()
+    }
+
+    /// Il tipo scelto a mano (o di nuovo quello del programma): l'analisi va rifatta. La procedura segue la scelta.
+    public mutating func scegliTipo(_ s: SceltaTipo) {
+        guard backup != nil, s.tipo != tipoForzato else { return }
+        tipoForzato = s.tipo
+        if let t = s.tipo, let p = Procedura.da(t) { procedura = p }
+        analisi = nil
+        azzeraDopoAnalisi()
+    }
+
+    /// Ha senso proporre di scegliere il tipo? Non con la cartella vuota o con una libreria di Foto del Mac.
+    public var puoScegliereTipo: Bool {
+        guard let r = analisi?.riconoscimento else { return false }
+        return r.tipo != .vuoto && r.formaICloud != .libreriaFoto
+    }
+
+    /// Quello che dipende dalla cartella e dal suo tipo si ricalcola.
+    private mutating func azzeraDopoAnalisi() {
         conti = nil
         // si riparte dalla copia nuova: i conti nuovi diranno se proporre il sul posto
         modo = .copiaNuova
         destinazione = nil
+        opzioniBloccate = nil
         pianoFinale = nil
         parola = ""
         avviso = nil
@@ -276,14 +323,37 @@ public struct StatoGuida: Sendable {
         guard m != modo else { return }
         modo = m
         destinazione = nil
+        opzioniBloccate = nil
         pianoFinale = nil
         parola = ""
     }
 
     public mutating func scegliDestinazione(_ url: URL?) {
         destinazione = url
+        opzioniBloccate = url.flatMap { Ripresa.opzioniRegistrate(destinazione: $0) }
         pianoFinale = nil
         avviso = nil
+    }
+
+    /// Cambia le opzioni: l'anteprima va rifatta. Durante una ripresa non si cambiano.
+    public mutating func cambiaScelte(_ s: Scelte) {
+        guard opzioniBloccate == nil, s != scelte else { return }
+        scelte = s
+        pianoFinale = nil
+    }
+
+    /// I documenti (e quindi le parole di «Per contesto») ci sono solo nei backup di Google.
+    public var conDocumenti: Bool {
+        if let r = analisi?.riconoscimento { return r.tipo == .googleTakeout }
+        return procedura == .googleTakeout
+    }
+
+    /// Le opzioni da dare al motore: le scelte, il tipo scelto a mano e, se si riprende, quelle registrate.
+    public func opzioniPiano(da base: OpzioniPiano = OpzioniPiano()) -> OpzioniPiano {
+        var o = scelte.applicate(a: base)
+        o.analisi.tipoForzato = tipoForzato
+        if let r = opzioniBloccate { o.usa(r) }
+        return o
     }
 
     public mutating func registraPianoFinale(_ p: Piano) {
@@ -294,6 +364,15 @@ public struct StatoGuida: Sendable {
     public var esitoCartella: EsitoCartella? {
         guard let a = analisi, let p = procedura else { return nil }
         return EsitoCartella.di(a, procedura: p)
+    }
+
+    /// Perché la cartella non va, detto con il nome giusto del suo tipo (nil se va).
+    public var messaggioCartella: String? {
+        guard let e = esitoCartella else { return nil }
+        if case .altraProcedura(let p) = e, let r = analisi?.riconoscimento, let m = NomeTipo.altraProcedura(p, r) {
+            return m
+        }
+        return e.messaggio
     }
 
     /// Il problema della destinazione scelta, dal piano (nil se va bene o se il piano non c'è ancora).
@@ -326,7 +405,7 @@ public struct StatoGuida: Sendable {
         case .cartella:
             guard backup != nil else { return "Scegli la cartella del backup." }
             guard analisi != nil else { return "Sto guardando cosa c'è nel backup…" }
-            return esitoCartella?.messaggio
+            return messaggioCartella
         case .modo:
             guard let c = conti else { return "Sto calcolando lo spazio che serve…" }
             if modo == .sulPosto {
@@ -388,13 +467,22 @@ public struct StatoGuida: Sendable {
         return true
     }
 
-    /// Si riprende un lavoro lasciato a metà (anche dopo aver chiuso il programma): si va diretti al passo 6.
+    /// Si riprende un lavoro lasciato a metà (anche dopo aver chiuso il programma): si va diretti al passo 6. Per un
+    /// «Annulla tutto» interrotto si va al passo 7, senza conti: lì si mostra cosa resta da annullare.
     public mutating func riprendi(_ r: LavoroRicordato) {
-        self = StatoGuida()
+        ricomincia()
         procedura = r.procedura
         backup = URL(fileURLWithPath: r.backup)
         modo = r.modo
-        destinazione = URL(fileURLWithPath: r.destinazione)
+        let d = URL(fileURLWithPath: r.destinazione)
+        destinazione = d
+        if r.annullamento == true {
+            passo = .fine
+            return
+        }
+        opzioniBloccate = Ripresa.opzioniRegistrate(destinazione: d)
+        tipoForzato = opzioniBloccate?.tipo
+        riprovando = r.riprova == true
         passo = .lavoro
         esito = .inPausa   // si riparte da «Riprendi»: niente comincia da solo
     }
@@ -402,6 +490,7 @@ public struct StatoGuida: Sendable {
     /// Com'è andato il lavoro: pausa e «fermato» restano al passo 6, un rifiuto torna al passo 5 con il motivo,
     /// la fine porta al passo 7.
     public mutating func registraEsito(_ e: EsitoLavoro) {
+        riprovaInAttesa = false
         esito = e
         switch e {
         case .inPausa:
@@ -410,19 +499,123 @@ public struct StatoGuida: Sendable {
             avviso = "Il lavoro si è fermato per un errore: \(messaggio) Premi «Riprendi» per continuare da dove era rimasto."
         case .copia(let r):
             switch r.stato {
-            case .rifiutata: passo = .anteprima; avviso = r.spiegazione
+            case .rifiutata: rifiutato(r.spiegazione)
             case .fermata: avviso = r.spiegazione
             case .completa, .daControllare: passo = .fine; avviso = nil
             }
         case .sulPosto(let r):
             switch r.stato {
-            case .rifiutato, .anteprima: passo = .anteprima; avviso = r.spiegazione
+            case .rifiutato, .anteprima: rifiutato(r.spiegazione)
             case .fermato: avviso = r.spiegazione
             case .completo, .daControllare: passo = .fine; avviso = nil
             }
         case .annullamento:
             passo = .fine
         }
+        if passo == .fine {
+            riprovando = false
+            esitoPrecedente = nil
+            accettato = destinazione.flatMap { Accettazione.stato(destinazione: $0) }
+        }
+    }
+
+    /// Il motore non comincia: si torna a scegliere. Se si stava riprovando, il lavoro di prima è ancora lì: si torna
+    /// ai suoi conti, con il motivo.
+    private mutating func rifiutato(_ spiegazione: String) {
+        if riprovando, let prima = esitoPrecedente {
+            passo = .fine
+            esito = prima
+            avviso = "Non ho potuto riprovare. \(spiegazione)"
+        } else {
+            riprovando = false
+            passo = .anteprima
+            avviso = spiegazione
+        }
+    }
+
+    // MARK: la fine: riprovare e accettare
+
+    /// I conti del passo 7 (nil se l'ultimo esito non è di un riordino).
+    public var contiFinali: ContiFinali? {
+        guard let e = esito else { return nil }
+        switch e {
+        case .copia(let r): return ContiFinali.da(r)
+        case .sulPosto(let r): return ContiFinali.da(r)
+        case .inPausa, .errore, .annullamento: return nil
+        }
+    }
+
+    /// Quante cose non riuscite il motore rifarebbe rilanciando lo stesso lavoro.
+    public var daRiprovare: Int {
+        guard passo == .fine, let e = esito else { return 0 }
+        return Riprova.quanti(e)
+    }
+
+    public var puoRiprovare: Bool { daRiprovare > 0 }
+
+    /// «Riprova questi»: si torna al passo 6 sulla stessa cartella. Sul posto la parola si scrive di nuovo.
+    @discardableResult
+    public mutating func riprova() -> Bool {
+        guard puoRiprovare else { return false }
+        esitoPrecedente = esito
+        riprovando = true
+        riprovaInAttesa = true
+        passo = .lavoro
+        esito = .inPausa
+        parola = ""
+        avviso = nil
+        return true
+    }
+
+    /// Si torna ai conti senza riprovare (solo finché il lavoro non è ripartito).
+    @discardableResult
+    public mutating func lasciaStareRiprova() -> Bool {
+        guard passo == .lavoro, riprovaInAttesa, let prima = esitoPrecedente else { return false }
+        passo = .fine
+        esito = prima
+        riprovando = false
+        riprovaInAttesa = false
+        esitoPrecedente = nil
+        parola = ""
+        avviso = nil
+        return true
+    }
+
+    /// Il bottone che fa ripartire il lavoro al passo 6.
+    public var etichettaRiparti: String { riprovando ? "Riprova" : "Riprendi" }
+
+    /// Che cosa dire al passo 6 quando il lavoro è fermo senza un avviso del motore.
+    public var testoAttesa: String {
+        if riprovando {
+            return "Premi «Riprova» per rifare solo quello che non è riuscito: i file già fatti non si rifanno."
+        }
+        return "In pausa. Premi «Riprendi» per continuare da dove eri rimasto: i file già fatti non si rifanno."
+    }
+
+    /// Perché serve di nuovo la parola per lavorare sul posto.
+    public var testoParolaDiNuovo: String {
+        if riprovando {
+            return "Per riprovare si lavora di nuovo dentro il backup: serve ancora la parola."
+        }
+        return "Il programma è stato chiuso a metà del riordino sul posto: per continuare a lavorare dentro il backup "
+            + "serve di nuovo la parola."
+    }
+
+    /// Si accetta un risultato finito i cui conti tornano, una volta sola.
+    public var puoAccettare: Bool { passo == .fine && accettato == nil && contiTornano }
+
+    private var contiTornano: Bool {
+        guard let e = esito else { return false }
+        switch e {
+        case .copia(let r): return r.conti?.tornano == true
+        case .sulPosto(let r): return r.conti?.tornano == true
+        case .inPausa, .errore, .annullamento: return false
+        }
+    }
+
+    public mutating func registraAccettazione(_ ora: String) {
+        accettato = ora
+        avviso = nil
     }
 
     /// Il lavoro è in pausa (o fermo per un errore o per lo spazio): si può riprendere.
@@ -436,14 +629,25 @@ public struct StatoGuida: Sendable {
         }
     }
 
-    /// Ricomincia da capo (dopo la fine o dopo un annullamento).
+    /// Ricomincia da capo (dopo la fine o dopo un annullamento). Le opzioni scelte restano.
     public mutating func ricomincia() {
+        let tenute = scelte
         self = StatoGuida()
+        scelte = tenute
     }
 
     /// Il lavoro da ricordare se il programma si chiude a metà.
     public var daRicordare: LavoroRicordato? {
         guard let p = procedura, let b = backup, let d = destinazione else { return nil }
-        return LavoroRicordato(procedura: p, modo: modo, backup: b.path, destinazione: d.path)
+        return LavoroRicordato(procedura: p, modo: modo, backup: b.path, destinazione: d.path,
+                               riprova: riprovando ? true : nil)
+    }
+
+    /// Lo stesso, per un «Annulla tutto» appena confermato.
+    public var daRicordareAnnullando: LavoroRicordato? {
+        var r = daRicordare
+        r?.riprova = nil
+        r?.annullamento = true
+        return r
     }
 }

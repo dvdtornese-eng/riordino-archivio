@@ -140,7 +140,11 @@ final class RiconoscitoreTests: XCTestCase {
         i.photoDetails = 1
         XCTAssertEqual(Riconoscitore.decidi(i).formaICloud, .privacyApple)
         i.librerieFoto = 1
-        XCTAssertEqual(Riconoscitore.decidi(i).formaICloud, .libreriaFoto)
+        XCTAssertEqual(Riconoscitore.decidi(i).formaICloud, .privacyApple, "la libreria accanto al resto non decide")
+        var l = Indizi()
+        l.librerieFoto = 1
+        XCTAssertEqual(Riconoscitore.decidi(l).tipo, .iCloudFoto)
+        XCTAssertEqual(Riconoscitore.decidi(l).formaICloud, .libreriaFoto)
         var e = Indizi()
         e.elementi = 2
         e.aaeApple = 1

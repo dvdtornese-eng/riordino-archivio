@@ -80,13 +80,13 @@ public final class Lavoratore: @unchecked Sendable {
         do {
             switch compito {
             case .copia(let backup, let destinazione):
-                var piano = opzioniPiano
+                var piano = opzioniPiano.riprendendo(in: destinazione)
                 piano.destinazione = destinazione
                 var o = OpzioniEsecuzione(piano: piano)
                 o.pausa = richiesta
                 return .copia(try Esecutore.copia(cartella: backup, opzioni: o, avanzamento: manda))
             case .sulPosto(let backup, let destinazione, let consenso):
-                var piano = opzioniPiano
+                var piano = opzioniPiano.riprendendo(in: destinazione)
                 piano.destinazione = destinazione
                 var o = OpzioniSulPosto(piano: piano)
                 o.consenso = consenso
@@ -117,6 +117,17 @@ public final class Lavoratore: @unchecked Sendable {
             return true
         }
         return false
+    }
+}
+
+extension OpzioniPiano {
+    /// Se in `destinazione` c'è un lavoro cominciato, valgono le sue opzioni: con altre il piano verrebbe diverso e il
+    /// motore non lo riprenderebbe.
+    public func riprendendo(in destinazione: URL) -> OpzioniPiano {
+        guard let r = Ripresa.opzioniRegistrate(destinazione: destinazione) else { return self }
+        var o = self
+        o.usa(r)
+        return o
     }
 }
 

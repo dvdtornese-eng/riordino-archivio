@@ -14,7 +14,9 @@
 # interrotto si riprende, una copia annullata non si riprende, e il backup resta identico. Sul posto: senza
 # consenso niente cambia, con il consenso gli zip verificati si tolgono, un'interruzione si riprende, l'annullamento
 # rimette ogni file (gli zip tolti come cartelle in «Takeout ripristinato») e i file sciolti tornano gli stessi
-# (stesso numero di file). Posta (passo 7): indice.csv e allegati estratti dalla casella, controllati con il modulo
+# (stesso numero di file). Alla fine di ogni giro «RAPPORTO.html» nel risultato (prove/controlla-rapporto.py):
+# riporta i conti giusti e, dopo «accetta», l'accettazione; l'annullamento lo toglie, se non l'ha cambiato
+# l'utente. Posta (passo 7): indice.csv e allegati estratti dalla casella, controllati con il modulo
 # email di Python, tolti dall'annullamento; una casella finta di 400 MB (build ottimizzata) si copia con poca memoria
 # (letta a pezzi), con gli allegati identici e i doppioni scritti una volta sola, e resta intatta. iCloud Foto
 # (passo 8): le copie di privacy.apple.com (zip ed estratte) e di icloudpd passano dalle stesse fasi (anteprima,
@@ -183,6 +185,7 @@ jobs:
           # la posta (passo 7): indice, allegati e messaggi da controllare, confrontati con il modulo email di Python
           python3 -I prove/controlla-posta.py "$fin/takeout-estratto/Takeout/Posta/Tutta la posta, inclusi Spam e Cestino.mbox" \
             /tmp/copia-intera /tmp/copia-intera/.riordino/rapporto.json
+          python3 -I prove/controlla-rapporto.py /tmp/copia-intera
 
           # 2. fermata dopo 10 file come se mancasse la corrente (codice 6), poi ripresa senza opzioni (quelle registrate)
           esegui 6 "$fin/takeout" --destinazione /tmp/copia-ripresa --fuso Europe/Rome --prova 10
@@ -202,12 +205,14 @@ jobs:
           print("Rapporto ok:", c["dopo"]["file"], "file scritti e verificati,", len(r["viste"]), "viste nell indice")
           '
           test -z "$(find /tmp/copia-ripresa -name '.riordino-parte-*')" || { echo "temporanei rimasti"; exit 1; }
+          python3 -I prove/controlla-rapporto.py /tmp/copia-ripresa
 
           # 3. la copia interrotta e ripresa è identica a quella intera: nomi, contenuto, date (fuori da .riordino)
           albero() {
             cd "$1"
-            find . -path ./.riordino -prune -o -type f ! -name Viste.html -printf '%P %s %T@\n' | sort
-            find . -path ./.riordino -prune -o -type f -print0 | sort -z | xargs -0 sha256sum
+            # «RAPPORTO.html» racconta il giro (interrotto e ripreso, o intero): si controlla a parte
+            find . -path ./.riordino -prune -o -type f ! -name Viste.html ! -name RAPPORTO.html -printf '%P %s %T@\n' | sort
+            find . -path ./.riordino -prune -o -type f ! -name RAPPORTO.html -print0 | sort -z | xargs -0 sha256sum
           }
           diff <(albero /tmp/copia-intera) <(albero /tmp/copia-ripresa)
           echo "Copia interrotta e ripresa = copia intera."
@@ -247,6 +252,15 @@ jobs:
           # 7. cartella già estratta (file sciolti: copiati, con la loro data di modifica)
           esegui 0 "$fin/takeout-estratto" --destinazione /tmp/copia-estratta --fuso Europe/Rome
 
+          # 7b. accettare: l'ora va nel registro e nella pagina, i file del risultato non cambiano; due volte, stessa ora
+          prima=$(albero /tmp/copia-intera)
+          "$riordino" accetta --destinazione /tmp/copia-intera --json > /tmp/accettato.json
+          ora="$(python3 -I -c 'import json; r = json.load(open("/tmp/accettato.json")); assert r["nelRapporto"] is True; print(r["accettato"])')"
+          python3 -I prove/controlla-rapporto.py /tmp/copia-intera "$ora"
+          "$riordino" accetta --destinazione /tmp/copia-intera
+          test "$(grep -c '"fase":"accettato"' /tmp/copia-intera/.riordino/registro.jsonl)" -eq 1
+          test "$prima" = "$(albero /tmp/copia-intera)"
+
           # 8. il backup è rimasto identico, byte per byte
           impronta > /tmp/dopo-copia.txt
           diff /tmp/prima-copia.txt /tmp/dopo-copia.txt && echo "Il backup è rimasto identico."
@@ -280,6 +294,9 @@ jobs:
           mkdir -p /tmp/annulla-uno
           comando copia 0 "$fin/takeout" --destinazione /tmp/annulla-uno --fuso Europe/Rome
 
+          # accettare non blocca l'annullamento
+          "$riordino" accetta --destinazione /tmp/annulla-uno
+
           # 2. anteprima (senza --si): dice cosa toglierebbe e non tocca nulla, nemmeno il registro
           tutto /tmp/annulla-uno > /tmp/a-prima.txt
           comando annulla 0 --destinazione /tmp/annulla-uno
@@ -308,7 +325,9 @@ jobs:
           righe = [json.loads(l) for l in open("/tmp/annulla-uno/.riordino/registro.jsonl")]
           i = next(k for k, r in enumerate(righe) if r["fase"] == "annulla")
           assert righe[-1]["fase"] == "fine-annullamento" and righe[-1]["motivo"] == "completo", righe[-1]
-          togli = [k for k, r in enumerate(righe) if r["fase"] == "togli" and k > i]
+          # «RAPPORTO.html» ha le sue righe e non entra nei conti
+          assert [r["fase"] for r in righe if r.get("azione") == "rapporto"] == ["togli", "tolto"]
+          togli = [k for k, r in enumerate(righe) if r["fase"] == "togli" and k > i and r.get("azione") != "rapporto"]
           tolto = [k for k, r in enumerate(righe) if r["fase"] == "tolto" and (r.get("n") or r.get("produci"))]
           assert len(togli) == len(tolto) == 82, (len(togli), len(tolto))
           assert all(a < b for a, b in zip(togli, tolto)), "un «tolto» prima del suo «togli»"
@@ -328,6 +347,7 @@ jobs:
           assert r["stato"] == "completo" and c["tolto"]["file"] == 0 and c["gia-tolto"]["file"] == 82 and r["giri"] == 2, r
           '
           test "$(ls -A /tmp/annulla-uno)" = ".riordino"
+          comando accetta 1 --destinazione /tmp/annulla-uno
 
           # 5. una copia annullata non si riprende (codice 1, nulla scritto)
           tutto /tmp/annulla-uno > /tmp/a-prima.txt
@@ -369,6 +389,14 @@ jobs:
           comando copia 6 "$fin/takeout" --destinazione /tmp/annulla-quattro --fuso Europe/Rome --prova 10
           comando annulla 0 --destinazione /tmp/annulla-quattro --si
           test "$(ls -A /tmp/annulla-quattro)" = ".riordino"
+
+          # 8b. una pagina del rapporto cambiata dall'utente resta, com'è
+          comando copia 0 "$fin/takeout" --destinazione /tmp/annulla-cinque --fuso Europe/Rome
+          echo "nota mia" >> /tmp/annulla-cinque/RAPPORTO.html
+          cp /tmp/annulla-cinque/RAPPORTO.html /tmp/nota.html
+          comando annulla 0 --destinazione /tmp/annulla-cinque --si
+          cmp /tmp/annulla-cinque/RAPPORTO.html /tmp/nota.html
+          test "$(ls -A /tmp/annulla-cinque | LC_ALL=C sort | tr '\n' ' ')" = ".riordino RAPPORTO.html "
 
           # 9. rifiuti, senza toccare nulla: cartella senza copia, cartella che non c'è, argomenti sbagliati
           mkdir -p /tmp/annulla-altro && echo ciao > /tmp/annulla-altro/lettera.txt
@@ -464,6 +492,7 @@ jobs:
           print("Riordino sul posto ok:", r["estratti"]["file"], "file estratti,", r["zipTolti"]["file"], "zip tolti,",
                 r["zipTolti"]["byte"], "byte liberati, rinomina", r["rinomina"])
           '
+          python3 -I prove/controlla-rapporto.py "$b/Riordinato"
           test "$(ls -A "$b" | tr '\n' ' ')" = "Riordinato takeout-20261201T101500Z-005.zip " || { ls -A "$b"; exit 1; }
           cmp "$b/takeout-20261201T101500Z-005.zip" "$fin/takeout/takeout-20261201T101500Z-005.zip"
 
@@ -476,6 +505,14 @@ jobs:
           assert any(p["codice"] == "risultato-del-programma" for p in r["problemi"]), r["problemi"]
           print("Analisi dopo il riordino: il risultato non è contato come backup.")
           '
+
+          # accettare: la pagina riporta l'ora, il backup non cambia
+          fotografia "$b" > /tmp/sp-a-prima.txt
+          comando accetta 0 --destinazione "$b/Riordinato" --json
+          ora="$(python3 -I -c 'import json; print(json.load(open("/tmp/uscita.txt"))["accettato"])')"
+          python3 -I prove/controlla-rapporto.py "$b/Riordinato" "$ora"
+          fotografia "$b" > /tmp/sp-a-dopo.txt
+          diff /tmp/sp-a-prima.txt /tmp/sp-a-dopo.txt
 
           # 5. annullamento: l'anteprima non tocca nulla; con --si ogni file torna, gli zip tolti come cartelle
           fotografia "$b" > /tmp/sp-a-prima.txt
@@ -570,6 +607,20 @@ jobs:
             cat /tmp/icloud.txt
             echo
             "$riordino" anteprima "$RIORDINO_ARCHIVIO_FINTO/icloud" --fuso Europe/Rome
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Riconoscimento dei casi meno ordinati, su backup finti
+        run: |
+          set -euo pipefail
+          # cartelle di foto qualsiasi, Google Foto senza «Takeout», parti interrotte, tipo scelto dall'utente:
+          # analisi, anteprima e, in tre casi, copia nuova e annullamento; i backup finti non devono cambiare
+          riordino="$(swift build --show-bin-path)/riordino"
+          python3 -I prove/prova-riconoscimento.py "$riordino" | tee /tmp/riconoscimento.txt
+          {
+            echo "### Riconoscimento dei casi meno ordinati"
+            echo '```'
+            cat /tmp/riconoscimento.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

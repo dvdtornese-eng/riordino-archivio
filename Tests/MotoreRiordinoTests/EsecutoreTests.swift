@@ -71,11 +71,14 @@ final class EsecutoreTests: XCTestCase {
     static func sha(file url: URL) throws -> String { sha([UInt8](try Data(contentsOf: url))) }
 
     /// Ogni file del risultato (fuori da .riordino): percorso → SHA-256 (e, se chiesto, la data di modifica).
+    /// Senza «RAPPORTO.html», che il programma riscrive a ogni giro e non è un file del piano: ha le sue prove
+    /// (RapportoHTMLTests).
     static func albero(_ cartella: URL, date: Bool = false) throws -> [String: String] {
         var r: [String: String] = [:]
         guard let giro = FileManager.default.enumerator(atPath: cartella.path) else { return r }
         while let relativo = giro.nextObject() as? String {
             if relativo == Recinto.cartellaLavoro { giro.skipDescendants(); continue }
+            if relativo == RapportoHTML.nomeFile { continue }
             guard (giro.fileAttributes?[.type] as? FileAttributeType) == .typeRegular else { continue }
             let url = cartella.appendingPathComponent(relativo)
             var valore = try sha(file: url)

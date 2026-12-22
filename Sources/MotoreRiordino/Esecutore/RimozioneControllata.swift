@@ -1,7 +1,7 @@
 // RimozioneControllata.swift
 // La RIMOZIONE CONTROLLATA (spec § 18: «ogni funzione che rimuove file passa da un solo punto del codice»).
 // Qui, e solo qui, c'è la chiamata del motore che toglie un nome dal disco (`togliNome`, cioè unlinkat). Ci si
-// arriva da quattro strade, tutte dentro il Recinto (quindi solo dentro la destinazione, aprendo le cartelle un nome
+// arriva da queste strade, tutte dentro il Recinto (quindi solo dentro la destinazione, aprendo le cartelle un nome
 // alla volta dalla radice, senza seguire i collegamenti simbolici):
 //  1. il Recinto stesso, per i suoi temporanei appena creati (scrittura fallita, rinomina con collegamento fisico,
 //     dati di lavoro): file che la stessa funzione ha appena creato con O_EXCL;
@@ -9,7 +9,9 @@
 //     (annullamento) solo se il registro lo nomina, con le righe «togli» → «tolto»;
 //  3. `togliScritto`: un file che il registro dice SCRITTO dal programma (annullamento della copia nuova), con
 //     tutti i controlli scritti sopra la funzione e le righe «togli» (portata sul disco PRIMA) → «tolto»;
-//  4. `togliCartellaVuota`: una cartella sopra un percorso scritto dal programma, solo se è vuota.
+//  4. `togliCartellaVuota`: una cartella sopra un percorso scritto dal programma, solo se è vuota;
+//  e `togliRapportoHTML`: «RAPPORTO.html» all'annullamento, solo se è identico all'ultimo scritto dal programma,
+//     con le righe «togli» → «tolto» (azione «rapporto»).
 // Nella copia nuova mai il backup (il Recinto rifiuta una destinazione dentro il backup o che lo contiene), mai
 // `.riordino/` (la storia), mai un file che il registro non nomina, mai un file cambiato dopo la copia.
 //
@@ -232,6 +234,25 @@ extension Recinto {
         try Recinto.scaricaCartella(genitore.fd)
         try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .tolto, azione: "cartella", a: percorso), scarica: false)
         return .tolta
+    }
+
+    // MARK: - la pagina del rapporto (annullamento)
+
+    /// Toglie «RAPPORTO.html», SOLO se è ancora esattamente la pagina scritta dal programma. Righe «togli» (sul disco
+    /// PRIMA) → «tolto», con `azione` «rapporto». Restituisce falso se non c'è o non è del programma.
+    func togliRapportoHTML(registro: Registro) throws -> Bool {
+        let nome = RapportoHTML.nomeFile
+        guard let prima = try stato([nome]), try statoRapportoHTML() == .nostra,
+              let dopo = try stato([nome]), Recinto.stessoFile(prima, dopo) else {
+            return false
+        }
+        let cartella = try apriCartella([], crea: false)
+        try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .togli, azione: "rapporto", a: nome), scarica: true)
+        let e = Recinto.togliNome(cartella.fd, nome, cartellaVuota: false)
+        if e != 0 && e != ENOENT { throw ErroreRecinto.sistema("tolgo «\(nome)»", e) }
+        try Recinto.scaricaCartella(cartella.fd)
+        try registro.scrivi(RigaRegistro(t: registro.adesso(), fase: .tolto, azione: "rapporto", a: nome), scarica: false)
+        return true
     }
 
     // MARK: - zip svuotati (riordino sul posto)

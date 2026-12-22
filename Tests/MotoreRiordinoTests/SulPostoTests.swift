@@ -79,9 +79,10 @@ final class SulPostoTests: XCTestCase {
         return r
     }
 
-    /// Il risultato senza «Viste.html» (che nomina la cartella del backup, diversa da una prova all'altra).
+    /// Il risultato senza «Viste.html» (che nomina la cartella del backup, diversa da una prova all'altra) e senza
+    /// «RAPPORTO.html» (che racconta il giro: cambia alla ripresa).
     static func senzaIndice(_ a: [String: String]) -> [String: String] {
-        a.filter { $0.key != NomiRisultato.indiceViste }
+        a.filter { $0.key != NomiRisultato.indiceViste && Percorsi.nome($0.key) != RapportoHTML.nomeFile }
     }
 
     static func esiste(_ url: URL) -> Bool {

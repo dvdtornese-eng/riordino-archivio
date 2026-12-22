@@ -8,6 +8,7 @@
 //   riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
 //                     [--tipo …] [--schema …] [--fuso …] [--nomi-compatibili] [--prova <N>]
 //   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json] [--prova <N>]
+//   riordino accetta --destinazione <cartella> [--json]
 //
 // «analizza» stampa la scheda «Cosa c'è nel tuo backup»; «anteprima» stampa il piano del riordino
 // (dove andrebbe ogni file), in parole o in JSON. Nessuno dei due scrive qualcosa: né nel backup,
@@ -24,6 +25,9 @@
 // --si toglie davvero, un file alla volta, solo se è ancora quello scritto e se l'originale è ancora nel backup,
 // uguale. Il backup si legge soltanto; --backup serve se nel frattempo è stato spostato. Rilanciato, riprende.
 // Con --prova <N> si ferma dopo N file tolti (esce con 6), come se mancasse la corrente.
+// «accetta» segna che la persona ha controllato il risultato (spec § 12): scrive l'ora nel registro e in
+// «RAPPORTO.html». Non toglie nulla, non impedisce di annullare e non cancella il backup. Esce con 0, o con 1 se non
+// c'è niente da accettare o il lavoro non è finito.
 // «sulposto» riordina DENTRO il backup (spec § 9.2-9.4, passo 6): il risultato va in una cartella figlia diretta
 // della cartella del backup, sullo stesso disco. I file sciolti si spostano (rinomina esclusiva, mai copia e
 // cancella), gli zip si svuotano uno alla volta (ogni file scritto e verificato) e uno zip si toglie solo se tutto
@@ -74,6 +78,7 @@ Uso:
   riordino copia <cartella> --destinazione <cartella> [--json]
   riordino sulposto <cartella> --destinazione <cartella>/Riordinato [--consenso RIORDINA] [--json]
   riordino annulla --destinazione <cartella> [--si] [--backup <cartella>] [--json]
+  riordino accetta --destinazione <cartella> [--json]
 
   <cartella>        la cartella con il backup (zip di Google Takeout, copia di iCloud Foto, o una cartella
                     di foto e video)
@@ -102,6 +107,11 @@ Annullare una copia nuova: «riordino annulla --destinazione <cartella>» mostra
 tolgo davvero, uno alla volta, solo se sono ancora quelli scritti e se l'originale è ancora nel
 backup, uguale; i file che non ha scritto il programma restano. Il registro e i rapporti restano
 in <destinazione>/.riordino/. Se il backup è stato spostato: --backup <cartella>.
+
+Alla fine della copia e del riordino sul posto nel risultato c'è RAPPORTO.html: si apre con il
+browser e dice cosa è stato fatto, cosa controllare e cosa fare adesso. Dopo aver controllato,
+«riordino accetta --destinazione <cartella>» segna «Accetto il risultato» con l'ora: non toglie
+nulla, non impedisce di annullare e non cancella il backup.
 
 Riordino sul posto (lavora DENTRO il backup, sullo stesso disco, senza fare una seconda copia):
 il risultato va in una cartella nuova dentro la cartella del backup, per esempio
@@ -172,7 +182,7 @@ if argomenti.isEmpty || argomenti.contains("-h") || argomenti.contains("--help")
     exit(argomenti.isEmpty ? 1 : 0)
 }
 let comando = argomenti.removeFirst()
-guard ["analizza", "anteprima", "copia", "sulposto", "annulla"].contains(comando) else {
+guard ["analizza", "anteprima", "copia", "sulposto", "annulla", "accetta"].contains(comando) else {
     esci("Comando sconosciuto. Scrivi «riordino --help» per l'aiuto.", codice: 1)
 }
 let inJSON = argomenti.contains("--json")
@@ -233,6 +243,38 @@ if comando == "annulla" {
     }
     if inJSON { scriviJSON(r) } else { print(TestoAnnullamento.testo(r), terminator: "") }
     exit(r.codice)
+}
+
+// MARK: - accetta
+
+if comando == "accetta" {
+    guard let d = valore(di: "--destinazione", in: &argomenti), argomenti.isEmpty else {
+        esci("Indica la cartella del risultato: riordino accetta --destinazione <cartella>", codice: 1)
+    }
+    let dest = percorso(d)
+    let ora: String
+    do {
+        ora = try Accettazione.registra(destinazione: dest)
+    } catch {
+        esci("\(error)", codice: 1)
+    }
+    let pagina = dest.appendingPathComponent(RapportoHTML.nomeFile)
+    // la pagina può non riportarla: l'utente l'ha cambiata, o il disco è pieno
+    let nellaPagina = (try? String(contentsOf: pagina, encoding: .utf8))?.contains(ora) ?? false
+    struct Accettato: Encodable {
+        let accettato: String
+        let nelRapporto: Bool
+    }
+    if inJSON {
+        scriviJSON(Accettato(accettato: ora, nelRapporto: nellaPagina))
+    } else {
+        print("Risultato accettato (\(ora)). Ho solo segnato che hai controllato: non ho tolto nulla, si può ancora "
+              + "annullare e il backup non è stato cancellato.")
+        if !nellaPagina {
+            print("«\(RapportoHTML.nomeFile)» è rimasto com'era: l'accettazione è scritta nel registro.")
+        }
+    }
+    exit(0)
 }
 
 // MARK: - anteprima e copia

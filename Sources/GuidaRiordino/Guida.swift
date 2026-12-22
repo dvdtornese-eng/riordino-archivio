@@ -467,7 +467,8 @@ public struct StatoGuida: Sendable {
         return true
     }
 
-    /// Si riprende un lavoro lasciato a metà (anche dopo aver chiuso il programma): si va diretti al passo 6.
+    /// Si riprende un lavoro lasciato a metà (anche dopo aver chiuso il programma): si va diretti al passo 6. Per un
+    /// «Annulla tutto» interrotto si va al passo 7, senza conti: lì si mostra cosa resta da annullare.
     public mutating func riprendi(_ r: LavoroRicordato) {
         ricomincia()
         procedura = r.procedura
@@ -475,6 +476,10 @@ public struct StatoGuida: Sendable {
         modo = r.modo
         let d = URL(fileURLWithPath: r.destinazione)
         destinazione = d
+        if r.annullamento == true {
+            passo = .fine
+            return
+        }
         opzioniBloccate = Ripresa.opzioniRegistrate(destinazione: d)
         tipoForzato = opzioniBloccate?.tipo
         riprovando = r.riprova == true
@@ -636,5 +641,13 @@ public struct StatoGuida: Sendable {
         guard let p = procedura, let b = backup, let d = destinazione else { return nil }
         return LavoroRicordato(procedura: p, modo: modo, backup: b.path, destinazione: d.path,
                                riprova: riprovando ? true : nil)
+    }
+
+    /// Lo stesso, per un «Annulla tutto» appena confermato.
+    public var daRicordareAnnullando: LavoroRicordato? {
+        var r = daRicordare
+        r?.riprova = nil
+        r?.annullamento = true
+        return r
     }
 }

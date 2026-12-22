@@ -393,6 +393,60 @@ final class OpzioniRipresaTests: XCTestCase {
         XCTAssertEqual(Riprova.quanti(.inPausa), 0)
     }
 
+    // MARK: - un annullamento lasciato a metà
+
+    func testUnAnnullamentoInterrottoSiRiproponeFinoInFondo() throws {
+        let prova = try Prova("takeout-estratto")
+        let dest = prova.radice.appendingPathComponent("Risultato")
+        let compito = CompitoLavoro.copia(backup: prova.backup, destinazione: dest)
+        let copia = Lavoratore(compito, opzioniPiano: opzioniRoma()).esegui()
+        guard case .copia(let r) = copia else { return XCTFail("esito inatteso: \(copia)") }
+        XCTAssertTrue([.completa, .daControllare].contains(r.stato), r.spiegazione)
+
+        var s = StatoGuida()
+        s.riprendi(LavoroRicordato(procedura: .googleTakeout, modo: .copiaNuova, backup: prova.backup.path,
+                                   destinazione: dest.path))
+        s.registraEsito(copia)
+        let ricordo = try XCTUnwrap(s.daRicordareAnnullando)
+        XCTAssertEqual(ricordo.annullamento, true)
+        XCTAssertNil(ricordo.riprova)
+        XCTAssertEqual(LavoroRicordato.da(ricordo.dati()), ricordo)
+        XCTAssertEqual(ricordo.stato, .daRiprendere, "confermato ma non ancora cominciato")
+
+        // si ferma dopo qualche file, come se il programma si chiudesse
+        let primo = Lavoratore(.annulla(destinazione: dest, esegui: true), intervallo: 0)
+        let pausa = primo.esegui { a in if a.fileFatti >= 3 { primo.pausa() } }
+        guard case .inPausa = pausa else { return XCTFail("non si è fermato: \(pausa)") }
+        XCTAssertEqual(ricordo.stato, .daRiprendere)
+        XCTAssertEqual(Ripresa.stato(destinazione: dest), .annullato, "il riordino non si riprende più")
+
+        // alla riapertura: passo 7 senza conti, l'anteprima di quello che resta, poi si finisce
+        var dopo = StatoGuida()
+        dopo.riprendi(ricordo)
+        XCTAssertEqual(dopo.passo, .fine)
+        XCTAssertNil(dopo.contiFinali)
+        XCTAssertFalse(dopo.puoAccettare)
+        let d = try XCTUnwrap(dopo.destinazione)
+        guard case .annullamento(let a) = Lavoratore(.annulla(destinazione: d, esegui: false)).esegui() else {
+            return XCTFail("l'anteprima non c'è")
+        }
+        XCTAssertTrue(RiassuntoAnnullamento.anteprima(a).va)
+        guard case .annullamento(let f) = Lavoratore(.annulla(destinazione: d, esegui: true)).esegui() else {
+            return XCTFail("l'annullamento non è finito")
+        }
+        XCTAssertTrue(RiassuntoAnnullamento.fine(f).va, f.spiegazione)
+        XCTAssertEqual(ricordo.stato, .annullato)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dest.path), [Recinto.cartellaLavoro])
+    }
+
+    func testUnAnnullamentoRifiutatoNonDiceAnnullato() {
+        let r = RiassuntoAnnullamento.fine(RapportoAnnullamento(destinazione: "/a", stato: .rifiutato, codice: 1,
+                                                                spiegazione: "Una copia ci sta lavorando."))
+        XCTAssertFalse(r.va)
+        XCTAssertEqual(r.titolo, "L'annullamento non è cominciato")
+        XCTAssertEqual(r.righe, ["Una copia ci sta lavorando."])
+    }
+
     // MARK: - il rapporto e l'accettazione
 
     func testSiApreLaPaginaDelRapportoSeCE() throws {

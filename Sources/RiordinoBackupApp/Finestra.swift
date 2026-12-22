@@ -142,12 +142,16 @@ struct PassoBenvenuto: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let r = modello.ricordato {
-                Riquadro(titolo: "Hai un riordino lasciato a metà") {
-                    Text("Il lavoro in «\(r.destinazione)» si è fermato prima della fine. Riprende da dove era rimasto: "
-                         + "i file già fatti non si rifanno.")
+                let annullando = r.annullamento == true
+                Riquadro(titolo: annullando ? "Hai un annullamento lasciato a metà" : "Hai un riordino lasciato a metà") {
+                    Text(annullando
+                         ? "«Annulla tutto» in «\(r.destinazione)» si è fermato prima della fine. Prima ti mostra cosa resta "
+                            + "da annullare, poi chiede conferma."
+                         : "Il lavoro in «\(r.destinazione)» si è fermato prima della fine. Riprende da dove era rimasto: "
+                            + "i file già fatti non si rifanno.")
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        Button("Riprendi quel lavoro") { modello.riprendiRicordato() }
+                        Button(annullando ? "Finisci di annullare" : "Riprendi quel lavoro") { modello.riprendiRicordato() }
                             .buttonStyle(.borderedProminent)
                         Button("Non ora") { modello.dimenticaRicordato() }
                     }

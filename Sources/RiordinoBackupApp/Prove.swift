@@ -163,8 +163,17 @@ enum Istantanee {
             controlla(false, "anteprima di «Annulla tutto»")
         }
         foto("7-annulla-anteprima")
+        // l'annullamento si ferma a metà: riaprendo il programma si ripropone, poi si finisce da qui
+        modello.confermaAnnullamento()
+        modello.pausa()
+        aspetta()
+        let riaperto = ModelloGuida(preferenze: preferenze)
+        controlla(riaperto.ricordato?.annullamento == true, "annullamento a metà: alla riapertura si ripropone")
+        modello.chiediAnnullamento()
+        aspetta()
         modello.confermaAnnullamento()
         aspetta()
+        controlla(ModelloGuida(preferenze: preferenze).ricordato == nil, "annullamento finito: non si ripropone più")
         if case .fatto(let a) = modello.annulla { controlla(a.va, "«Annulla tutto» finito") } else {
             controlla(false, "«Annulla tutto» finito")
         }

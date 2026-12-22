@@ -412,6 +412,9 @@ public struct RiassuntoAnnullamento: Sendable {
 
     /// Com'è andato l'annullamento.
     public static func fine(_ r: RapportoAnnullamento) -> RiassuntoAnnullamento {
+        guard r.stato == .completo || r.stato == .daControllare else {
+            return RiassuntoAnnullamento(titolo: "L'annullamento non è cominciato", righe: [r.spiegazione], va: false)
+        }
         let c = r.conti
         var righe: [String] = []
         if r.modalita == SulPosto.modalita {

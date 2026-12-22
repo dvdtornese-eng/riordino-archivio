@@ -354,6 +354,11 @@ struct PassoFine: View {
             case .fatto(let r):
                 Avviso(tipo: r.va ? .fatto : .attenzione, testo: r.titolo, righe: r.righe)
                 Text("Il backup non è stato cancellato.").foregroundStyle(.secondary)
+                if !r.va {
+                    Button("Continua ad annullare") { modello.chiediAnnullamento() }
+                        .disabled(modello.occupato != nil)
+                        .accessibilityHint("Guarda cosa resta da annullare, poi chiede conferma")
+                }
             case .nessuno:
                 if let conti = modello.stato.contiFinali {
                     Conti(conti: conti)
@@ -389,7 +394,9 @@ struct PassoFine: View {
                     if r.va {
                         Button("Sì, annulla tutto", role: .destructive) { modello.confermaAnnullamento() }
                     }
-                    Button("No, tieni il riordino") { modello.lasciaStareAnnullamento() }
+                    Button(modello.stato.contiFinali == nil ? "Non ora" : "No, tieni il riordino") {
+                        modello.lasciaStareAnnullamento()
+                    }
                         .keyboardShortcut(.cancelAction)
                 }
             }

@@ -327,11 +327,14 @@ final class ModelloGuida: ObservableObject {
         guard let r = ricordato else { return }
         stato.riprendi(r)
         ricordato = nil
+        if r.annullamento == true { chiediAnnullamento() }
     }
 
+    /// «Non ora». Un riordino a metà si ritrova scegliendo la stessa cartella; un annullamento a metà no, quindi si
+    /// ripropone alla prossima apertura.
     func dimenticaRicordato() {
+        if ricordato?.annullamento != true { preferenze.removeObject(forKey: Self.chiaveRicordo) }
         ricordato = nil
-        preferenze.removeObject(forKey: Self.chiaveRicordo)
     }
 
     // MARK: - passo 7
@@ -371,25 +374,30 @@ final class ModelloGuida: ObservableObject {
         }
     }
 
-    func lasciaStareAnnullamento() { annulla = .nessuno }
+    /// Senza conti da mostrare (si riprendeva un annullamento a metà) si torna all'inizio.
+    func lasciaStareAnnullamento() {
+        annulla = .nessuno
+        if stato.contiFinali == nil { ricomincia() }
+    }
 
     func confermaAnnullamento() {
         guard case .anteprima(let a) = annulla, a.va, let d = stato.destinazione, !lavoroInCorso else { return }
         annulla = .inCorso
         avanzamento = nil
+        if let dati = stato.daRicordareAnnullando?.dati() { preferenze.set(dati, forKey: Self.chiaveRicordo) }
         lancia(Lavoratore(.annulla(destinazione: d, esegui: true))) { [weak self] esito in
             guard let self = self else { return }
             switch esito {
             case .annullamento(let r):
                 self.annulla = .fatto(RiassuntoAnnullamento.fine(r))
                 self.stato.registraEsito(esito)
+                if r.stato != .rifiutato { self.preferenze.removeObject(forKey: Self.chiaveRicordo) }
             case .errore(let m):
                 self.annulla = .fatto(RiassuntoAnnullamento(titolo: "L'annullamento si è fermato", righe: [m,
-                    "Premi di nuovo «Annulla tutto» per finirlo: riprende da dove era rimasto."], va: false))
+                    "Premi «Continua ad annullare»: riprende da dove era rimasto."], va: false))
             default:
                 self.annulla = .nessuno
             }
-            self.preferenze.removeObject(forKey: Self.chiaveRicordo)
         }
     }
 

@@ -115,7 +115,12 @@ struct BarraComandi: View {
                     .disabled(modello.pausaChiesta)
                     .accessibilityHint("Il lavoro si ferma alla fine del file in corso")
             } else {
-                Button("Riprendi") { modello.riprendi() }
+                if s.riprovaInAttesa {
+                    Button("Lascia stare") { modello.lasciaStareRiprova() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityHint("Torna ai conti senza riprovare")
+                }
+                Button(s.etichettaRiparti) { modello.riprendi() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!s.daRiprendere || s.compito == nil)
             }
@@ -156,7 +161,7 @@ struct PassoBenvenuto: View {
             Text("Che backup vuoi riordinare?").font(.headline).accessibilityAddTraits(.isHeader)
             ForEach(Procedura.allCases, id: \.self) { p in
                 SceltaGrande(simbolo: p == .googleTakeout ? "shippingbox" : "icloud",
-                             titolo: p.nome, testo: p.descrizione, scelta: modello.stato.procedura == p) {
+                             titolo: p.nomeScelta, testo: p.descrizione, scelta: modello.stato.procedura == p) {
                     modello.scegliProcedura(p)
                 }
             }
@@ -175,8 +180,8 @@ struct PassoCartella: View {
         let s = modello.stato
         VStack(alignment: .leading, spacing: 18) {
             Text(s.procedura == .iCloudFoto
-                 ? "Scegli la cartella con le foto e i video scaricati da iCloud (anche gli zip di privacy.apple.com: "
-                   + "non serve estrarli)."
+                 ? "Scegli la cartella con le tue foto e i tuoi video: quelli scaricati da iCloud (anche gli zip di "
+                   + "privacy.apple.com: non serve estrarli) o una cartella qualsiasi."
                  : "Scegli la cartella dove hai messo gli zip scaricati da Google Takeout (anche più zip, per esempio "
                    + "«takeout-…-001.zip» e «takeout-…-002.zip»): non serve estrarli.")
                 .fixedSize(horizontal: false, vertical: true)
@@ -196,7 +201,7 @@ struct PassoCartella: View {
                         RigaConSimbolo(simbolo: r.simbolo, titolo: r.titolo, testo: r.testo)
                     }
                     DisclosureGroup("Tutti i dettagli") {
-                        Text(Scheda.testo(a))
+                        Text(SchedaBackup.dettagli(a))
                             .font(.system(.callout, design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,15 +212,46 @@ struct PassoCartella: View {
                 if !avvisi.isEmpty {
                     Avviso(tipo: .attenzione, testo: "Cose da sapere su questo backup:", righe: avvisi)
                 }
-                if let esito = s.esitoCartella, let messaggio = esito.messaggio {
+                if let messaggio = s.messaggioCartella {
                     Avviso(tipo: .problema, testo: messaggio)
-                    if case .altraProcedura(let altra) = esito {
-                        Button("Passa a \(altra.nome)") { modello.scegliProcedura(altra) }
+                    if case .altraProcedura(let altra)? = s.esitoCartella {
+                        Button(NomeTipo.testoPassa(altra, a.riconoscimento)) { modello.scegliProcedura(altra) }
                     }
                 }
+                if s.puoScegliereTipo { RiquadroTipo() }
                 Text("Per guardare non ho scritto, spostato o cancellato nulla.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// «Non è giusto? Scegli tu il tipo»: chiuso in partenza (il modello lo apre quando la cartella non va).
+struct RiquadroTipo: View {
+    @EnvironmentObject private var modello: ModelloGuida
+
+    var body: some View {
+        Riquadro {
+            DisclosureGroup("Non è giusto? Scegli tu il tipo", isExpanded: $modello.sceltaTipoAperta) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Tipo di backup", selection: Binding(get: { SceltaTipo.di(modello.stato.tipoForzato) },
+                                                                set: { modello.scegliTipo($0) })) {
+                        ForEach(SceltaTipo.allCases) { t in
+                            Text(t.nome).tag(t)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                    .disabled(modello.occupato != nil)
+                    .accessibilityLabel("Tipo di backup")
+                    Text("La cartella viene riguardata con il tipo che scegli. Non si scrive nulla.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -254,7 +290,8 @@ struct PassoModo: View {
             }
             if s.modo == .sulPosto, let p = s.procedura, let c = s.conti {
                 Avviso(tipo: .attenzione, testo: "Leggi prima di continuare:",
-                       righe: Avvertenze.sulPosto(procedura: p, ripristino: c.sulPosto.ripristino))
+                       righe: Avvertenze.sulPosto(procedura: p, ripristino: c.sulPosto.ripristino,
+                                                  forma: s.analisi?.riconoscimento.formaICloud))
                 ParolaDiConsenso()
             }
         }

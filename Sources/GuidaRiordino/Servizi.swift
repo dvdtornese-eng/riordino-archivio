@@ -7,8 +7,10 @@ import MotoreRiordino
 
 public enum Servizi {
     /// Passo 2: cosa c'è nel backup.
-    public static func analizza(_ backup: URL) throws -> Analisi {
-        try Analizzatore.analizza(cartella: backup)
+    public static func analizza(_ backup: URL, tipoForzato: TipoBackup? = nil) throws -> Analisi {
+        var o = OpzioniAnalisi()
+        o.tipoForzato = tipoForzato
+        return try Analizzatore.analizza(cartella: backup, opzioni: o)
     }
 
     /// Passo 3: i conti dei due modi. Copia nuova con la cartella proposta accanto al backup (se c'è), sul posto con
@@ -16,11 +18,15 @@ public enum Servizi {
     public static func conti(backup: URL, opzioni: OpzioniPiano = OpzioniPiano()) throws -> ContiModi {
         // Solo stima: niente lettura dei contenuti per i doppioni, altrimenti il Mac resta fermo per ore con 80 GB.
         var copia = opzioni
-        copia.destinazione = Proposte.copiaNuova(backup: backup)
+        if let d = Proposte.copiaNuova(backup: backup) {
+            copia = opzioni.riprendendo(in: d)
+            copia.destinazione = d
+        }
         copia.soloStima = true
         let piano = try Pianificatore.pianifica(cartella: backup, opzioni: copia)
-        var sulPosto = OpzioniSulPosto(piano: opzioni)
-        sulPosto.piano.destinazione = Proposte.sulPosto(backup: backup)
+        let dentro = Proposte.sulPosto(backup: backup)
+        var sulPosto = OpzioniSulPosto(piano: opzioni.riprendendo(in: dentro))
+        sulPosto.piano.destinazione = dentro
         sulPosto.piano.soloStima = true
         sulPosto.consenso = nil
         let anteprima = try SulPosto.riordina(cartella: backup, opzioni: sulPosto)
@@ -37,7 +43,7 @@ public enum Servizi {
     public static func pianoFinale(stato: StatoGuida, opzioni: OpzioniPiano = OpzioniPiano(),
                                    controllo: ControlloPiano? = nil) throws -> Piano? {
         guard let backup = stato.backup, let destinazione = stato.destinazione else { return nil }
-        var o = opzioni
+        var o = opzioni.riprendendo(in: destinazione)
         o.controllo = controllo
         switch stato.modo {
         case .copiaNuova:

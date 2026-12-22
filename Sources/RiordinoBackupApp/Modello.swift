@@ -2,7 +2,7 @@
 // Il modello della finestra: tiene lo stato della guida (GuidaRiordino.StatoGuida) e chiama il motore SEMPRE su un
 // filo di fondo, così la finestra non si blocca mai; i risultati tornano sul filo principale. Qui ci sono anche le
 // cose che esistono solo sul Mac: i pannelli per scegliere le cartelle, il Finder, il Mac che non va in stop mentre
-// si lavora e il ricordo di un lavoro lasciato a metà (nelle preferenze del programma).
+// si lavora, il ricordo di un lavoro lasciato a metà e le opzioni scelte (nelle preferenze del programma).
 
 import AppKit
 import SwiftUI
@@ -40,16 +40,22 @@ final class ModelloGuida: ObservableObject {
     @Published private(set) var annulla = StatoAnnulla.nessuno
     /// Un lavoro lasciato a metà l'ultima volta (si propone di riprenderlo nel passo 1).
     @Published private(set) var ricordato: LavoroRicordato?
+    /// Al passo 7: si sta chiedendo conferma per «Accetto il risultato».
+    @Published private(set) var chiedeAccettazione = false
+    /// I riquadri chiusi in partenza: il modello ricorda se sono aperti (anche per le istantanee).
+    @Published var opzioniAperte = false
+    @Published var sceltaTipoAperta = false
 
-    let opzioniPiano = OpzioniPiano()
     private let preferenze: UserDefaults
     private static let chiaveRicordo = "lavoroLasciatoAMeta"
+    private static let chiaveScelte = "opzioniDelRiordino"
     private var lavoratore: Lavoratore?
     private var attivita: NSObjectProtocol?
     private var allaFine: [() -> Void] = []
 
     init(preferenze: UserDefaults = .standard) {
         self.preferenze = preferenze
+        stato.cambiaScelte(Scelte.da(preferenze.data(forKey: Self.chiaveScelte)))
         if let r = LavoroRicordato.da(preferenze.data(forKey: Self.chiaveRicordo)), r.stato == .daRiprendere {
             ricordato = r
         } else {
@@ -68,9 +74,26 @@ final class ModelloGuida: ObservableObject {
 
     func impostaParola(_ s: String) { stato.parola = s }
 
+    /// Cambia le opzioni (e le tiene per la prossima volta); se l'anteprima è già a schermo, si rifà.
+    func cambiaScelte(_ s: Scelte) {
+        guard occupato == nil, stato.opzioniBloccate == nil, s != stato.scelte else { return }
+        stato.cambiaScelte(s)
+        preferenze.set(s.dati(), forKey: Self.chiaveScelte)
+        if stato.passo == .anteprima { preparaAnteprima() }
+    }
+
+    /// «Non è giusto? Scegli tu il tipo»: la cartella si riguarda con il tipo scelto.
+    func scegliTipo(_ t: SceltaTipo) {
+        guard occupato == nil, t.tipo != stato.tipoForzato else { return }
+        stato.scegliTipo(t)
+        analizza()
+    }
+
     func avanti() {
         guard occupato == nil, stato.avanti() else { return }
         switch stato.passo {
+        // cambiando procedura dopo aver scelto il tipo a mano, la cartella va riguardata
+        case .cartella: if stato.analisi == nil { analizza() }
         case .modo: if stato.conti == nil { calcolaConti() }
         case .destinazione: if stato.destinazione == nil { proponiDestinazione() }
         case .anteprima: preparaAnteprima()
@@ -92,7 +115,7 @@ final class ModelloGuida: ObservableObject {
         pannello.canCreateDirectories = false
         pannello.prompt = "Scegli"
         pannello.message = stato.procedura == .iCloudFoto
-            ? "Scegli la cartella con le foto scaricate da iCloud (o con gli zip di privacy.apple.com)."
+            ? "Scegli la cartella con le tue foto e i tuoi video (scaricati da iCloud, anche zip, o una cartella qualsiasi)."
             : "Scegli la cartella con gli zip scaricati da Google Takeout."
         if pannello.runModal() == .OK, let url = pannello.url { usaBackup(url) }
     }
@@ -100,10 +123,20 @@ final class ModelloGuida: ObservableObject {
     /// Usa questa cartella come backup e la analizza (anche dalle prove automatiche).
     func usaBackup(_ url: URL) {
         stato.scegliBackup(url)
-        inFondo("Guardo cosa c'è nel backup…", { try Servizi.analizza(url) }) { [weak self] esito in
-            guard let self = self, self.stato.backup == url else { return }
+        sceltaTipoAperta = false
+        analizza()
+    }
+
+    private func analizza() {
+        guard let url = stato.backup else { return }
+        let tipo = stato.tipoForzato
+        inFondo("Guardo cosa c'è nel backup…", { try Servizi.analizza(url, tipoForzato: tipo) }) { [weak self] esito in
+            guard let self = self, self.stato.backup == url, self.stato.tipoForzato == tipo else { return }
             switch esito {
-            case .success(let a): self.stato.registraAnalisi(a)
+            case .success(let a):
+                self.stato.registraAnalisi(a)
+                // se la cartella non va, la scelta del tipo si vede subito
+                if self.stato.esitoCartella != .va { self.sceltaTipoAperta = true }
             case .failure(let e): self.stato.avviso = "Non riesco a leggere questa cartella: \(e)"
             }
         }
@@ -111,7 +144,7 @@ final class ModelloGuida: ObservableObject {
 
     private func calcolaConti() {
         guard let backup = stato.backup else { return }
-        let opzioni = opzioniPiano
+        let opzioni = stato.opzioniPiano()
         inFondo("Calcolo lo spazio che serve…", { try Servizi.conti(backup: backup, opzioni: opzioni) }) { [weak self] esito in
             guard let self = self, self.stato.backup == backup else { return }
             switch esito {
@@ -155,7 +188,7 @@ final class ModelloGuida: ObservableObject {
 
     private func preparaAnteprima() {
         let istantanea = stato
-        let opzioni = opzioniPiano
+        let opzioni = stato.opzioniPiano()
         // La lettura dei doppioni può durare: si vede a che punto è e si può fermare («Annulla»), senza scrivere nulla.
         let controllo = ControlloPiano(intervallo: 0.2) { [weak self] fatti, totali in
             DispatchQueue.main.async {
@@ -218,6 +251,20 @@ final class ModelloGuida: ObservableObject {
         avvia()
     }
 
+    /// «Riprova questi»: stesso lavoro, stessa cartella. La copia riparte subito; sul posto aspetta la parola.
+    func riprova() {
+        guard occupato == nil, !lavoroInCorso, stato.riprova() else { return }
+        chiedeAccettazione = false
+        annulla = .nessuno
+        avanzamento = nil
+        if stato.modo == .copiaNuova { avvia() }
+    }
+
+    func lasciaStareRiprova() {
+        guard !lavoroInCorso else { return }
+        stato.lasciaStareRiprova()
+    }
+
     func pausa() {
         guard let l = lavoratore else { return }
         l.pausa()
@@ -230,7 +277,7 @@ final class ModelloGuida: ObservableObject {
         ricordato = nil
         avanzamento = nil
         stato.avviso = nil
-        lancia(Lavoratore(compito, opzioniPiano: opzioniPiano)) { [weak self] esito in
+        lancia(Lavoratore(compito, opzioniPiano: stato.opzioniPiano())) { [weak self] esito in
             guard let self = self else { return }
             self.stato.registraEsito(esito)
             if self.stato.passo == .fine { self.preferenze.removeObject(forKey: Self.chiaveRicordo) }
@@ -289,8 +336,29 @@ final class ModelloGuida: ObservableObject {
 
     // MARK: - passo 7
 
+    func chiediAccettazione() {
+        guard stato.puoAccettare, !lavoroInCorso else { return }
+        stato.avviso = nil
+        chiedeAccettazione = true
+    }
+
+    func lasciaStareAccettazione() { chiedeAccettazione = false }
+
+    func confermaAccettazione() {
+        guard chiedeAccettazione, occupato == nil, !lavoroInCorso, let d = stato.destinazione else { return }
+        chiedeAccettazione = false
+        inFondo("Registro che hai accettato il risultato…", { try Accettazione.registra(destinazione: d) }) { [weak self] esito in
+            guard let self = self, self.stato.destinazione == d, self.stato.passo == .fine else { return }
+            switch esito {
+            case .success(let ora): self.stato.registraAccettazione(ora)
+            case .failure(let e): self.stato.avviso = "Non ho potuto registrare l'accettazione. \(e)"
+            }
+        }
+    }
+
     func chiediAnnullamento() {
-        guard let d = stato.destinazione, !lavoroInCorso else { return }
+        guard let d = stato.destinazione, occupato == nil, !lavoroInCorso else { return }
+        chiedeAccettazione = false
         annulla = .preparo
         inFondo("Guardo cosa togliere…", { Lavoratore(.annulla(destinazione: d, esegui: false)).esegui() }) { [weak self] e in
             guard let self = self else { return }
@@ -338,6 +406,7 @@ final class ModelloGuida: ObservableObject {
         NSWorkspace.shared.open(FileManager.default.fileExists(atPath: c.path) ? c : d)
     }
 
+    /// La pagina del rapporto se c'è, altrimenti il testo.
     @MainActor
     func apriRapporto(_ url: URL) {
         NSWorkspace.shared.open(url)
@@ -347,6 +416,8 @@ final class ModelloGuida: ObservableObject {
         guard !lavoroInCorso else { return }
         stato.ricomincia()
         annulla = .nessuno
+        chiedeAccettazione = false
+        sceltaTipoAperta = false
         avanzamento = nil
     }
 

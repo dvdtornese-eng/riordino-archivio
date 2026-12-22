@@ -9,6 +9,7 @@ RIORDINO BACKUP — COME INSTALLARLO
 Serve macOS 13 Ventura o più recente. Non serve il Terminale.
 Non disattivare le protezioni del Mac.
 
-Il programma riordina un backup di Google Takeout o di iCloud Foto. Non cancella mai il backup:
+Il programma riordina un backup di Google Takeout o di iCloud Foto, o una cartella di foto e
+video. Non cancella mai il backup:
 con «Copia nuova» lo legge soltanto; con «Sul posto» lavora dentro il backup solo dopo che hai
 scritto la parola RIORDINA, e «Annulla tutto» rimette ogni file dove era.

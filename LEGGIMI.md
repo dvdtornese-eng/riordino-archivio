@@ -1,6 +1,6 @@
-# Riordino Backup — passi 1, 2, 3, 5, 6, 7, 8 e 9 (parte A): l'analisi, l'anteprima, la copia nuova, l'annullamento, il riordino sul posto, la posta, iCloud Foto e il programma per il Mac
+# Riordino Backup
 
-Riordino Backup aiuterà a mettere in ordine un backup di **Google Takeout** o una copia di **iCloud Foto**.
+Riordino Backup mette in ordine un backup di **Google Takeout**, una copia di **iCloud Foto** o una cartella di foto e video.
 La spec è `analisi-sito/riordino-backup/SPEC-riordino-backup.md` (cartella del progetto). Qui ci sono il **passo 1**
 (il programma guarda la cartella e dice cosa c'è dentro), il **passo 2** (prepara il piano del riordino e lo mostra
 in anteprima) e il **passo 3** (esegue il piano in modalità «copia nuova»: scrive il risultato in una cartella
@@ -33,6 +33,19 @@ cosa in JSON.
 - **Riconoscitore**: decide dal **contenuto**, non dal nome (spec § 6): JSON di Google Foto con `photoTakenTime`,
   mbox con `X-Gmail-Labels`/`X-GM-THRID`, `Photo Details.csv` a 8 colonne, elenchi degli album, cartelle
   anno/mese/giorno di icloudpd. Google e Apple nella stessa cartella = «misto»: si rifiuta e si spiega perché.
+  - **Google senza la cartella «Takeout»** (scelta solo la cartella «Google Foto», un album, o «Takeout» con un altro
+    nome): i servizi si riconoscono da come stanno i file di dati accanto alle foto.
+  - **iCloud.com** (`iCloud Photos.zip`, anche con «(1)» o già estratto) e **una cartella di foto e video qualsiasi**
+    (almeno metà dei file sono foto o video): si riordinano con le regole di iCloud Foto, con le sole date dei file.
+  - Una libreria `.photoslibrary` accanto ad altre foto non ferma il lavoro: non si apre, si avvisa
+    (`libreria-foto-accanto`). Decide il tipo solo se è da sola. I Takeout in formato `.tgz` si segnalano
+    (`takeout-non-zip`): vanno aperti con un doppio clic.
+  - `--tipo google | icloud` (nella finestra «Non è giusto? Scegli tu il tipo»): decide la persona, anche su una
+    cartella mista. Con «google» i file di Apple finiscono in `Da controllare/`; con «icloud» la cartella «Takeout»
+    vale come le altre.
+- **Zip che non sono parti del backup**: uno zip dentro un servizio di un Takeout già estratto (di solito in Drive) è
+  un documento e resta intero. Una parte scaricata a metà si riconosce anche senza «.zip» o con `.crdownload`,
+  `.part`…: si recupera quello che si legge, e sul posto non si toglie mai.
 - **Abbinatore** (minimo): conta le foto con il loro file di dati JSON, quelle che usano il JSON di un'altra
   (versione `-modificato`/`-edited`, video di una Live Photo) e quelle senza. Regole: `.supplemental-metadata.json`
   e il vecchio `.json`, nomi tagliati a 46 caratteri (`.suppl.json`), «(1)» che cambia posto, campo `title`.
@@ -74,12 +87,15 @@ dice come problema grave e il comando esce con 1.
 
 - **Foto e video** (§ 8.1). La data, in ordine: `photoTakenTime` del JSON proprio → JSON dell'originale (versione
   `-modificato`) o della foto (video di una Live Photo) → **[PROPOSTA]** la foto con lo stesso nome nella stessa
-  cartella che ha una data (stesso scatto, RAW + JPEG) → data scritta dentro il file (EXIF della foto, `mvhd` del video; solo i primi 128 KB) → data scritta nel nome (`IMG_20190714_…`, `2019-07-14 …`,
-  solo giorni che esistono) → **`Foto/Senza data/`**. Le date del JSON sono in UTC e si convertono nel fuso del piano
+  cartella che ha una data (stesso scatto, RAW + JPEG) → data scritta dentro il file → data scritta nel nome
+  (`IMG_20190714_…`, `2019-07-14 …`, solo giorni che esistono) → l'anno della cartella «Foto del 2019», che manda la
+  foto in **`Foto/2019/Senza mese/`** (scelta di Davide) → **`Foto/Senza data/`**. Le date del JSON sono in UTC e si convertono nel fuso del piano
   (una foto delle 23:30 UTC del 31 dicembre, a Roma, va nel gennaio dopo). Ogni voce dice da dove viene la data
-  (`data.fonte`, `data.da`). La data dentro il file (EXIF delle JPEG, `mvhd` di MOV/MP4) si legge dai primi 128 KB, solo per le foto
-  senza data dal JSON o dal nome dello stesso scatto. La spec la mette **prima** del JSON: qui il JSON resta prima
-  ([PROPOSTA] da confermare con Davide). HEIC e i MOV con il box `moov` in fondo non si leggono (restano senza data).
+  (`data.fonte`, `data.da`). La data dentro il file (`DataNelFile.swift`) si legge solo per le foto senza data dal JSON
+  o dallo stesso scatto: EXIF di JPEG, HEIC/HEIF/AVIF, PNG, WebP, TIFF e RAW; per i video la data di Apple
+  (`com.apple.quicktime.creationdate`) o quella del box `mvhd`, anche con `moov` in fondo. Il formato si riconosce dai
+  byte, non dall'estensione, e si leggono pochi KB anche di un video da 10 GB. La spec la mette **prima** del JSON: qui
+  il JSON resta prima ([PROPOSTA] da confermare con Davide).
 - **Separate, mai mescolate** (§ 8.1): `Foto/Archivio/`, `Foto/Cestino di Google/`, `Foto/Bloccate/`,
   `Foto/Condivise dal partner/` (dal campo `googlePhotosOrigin.fromPartnerSharing` del JSON), ognuna divisa per data.
 - **Album e «Foto del AAAA» = viste, non copie** (D4): la foto va una volta sola nell'albero per data; l'album è un
@@ -118,7 +134,7 @@ dice come problema grave e il comando esce con 1.
   diventano `_`.
 - **Spazio** (§ 9.1, § 9.4): `conti.daScrivere` sono i byte della modalità «copia nuova» (gli zip si estraggono, i file
   sciolti si copiano; i doppioni e le viste non occupano spazio), più **2 GB** di margine. Se il backup è già estratto
-  sullo stesso volume APFS, `spazio.necessarioConCloni` conta solo i byte da estrarre. Con `--destinazione` il piano dice
+  sullo stesso volume APFS i file sciolti si clonano: `spazio.necessarioConCloni` conta solo i byte da estrarre. Con `--destinazione` il piano dice
   se lo spazio basta (`spazio.basta`).
 - **Destinazione** (§ 7.1, § 9.4), solo letta: se esiste, se è una cartella, se è vuota, se è dentro il backup o lo
   contiene (rifiutata), se è sullo stesso volume, se si può scrivere, lo spazio libero (se non esiste ancora, quello
@@ -227,6 +243,28 @@ non si copiano mai come file in più.
   sul disco), al suo posto (`Foto/Album/<album>/…`). Se il disco non sa clonare (o non è APFS), la vista resta solo
   nell'indice: nessuna copia di ripiego.
 - I file di dati JSON delle foto vanno in `Foto/.metadati/` (D6), come nel piano.
+
+### I cloni: niente spazio in più
+
+Se il backup è sullo stesso volume APFS della destinazione, i file sciolti si **clonano** (`Recinto.clonaDalBackup`,
+`fclonefileat`): la copia è istantanea e non occupa spazio finché uno dei due file non cambia. I passi sono gli stessi
+di una copia (temporaneo, rilettura, impronta confrontata, rinomina esclusiva, registro con `azione` «clona») e il
+backup si apre in sola lettura. Se un clone non si può fare (altro volume, disco che non li sa fare, file bloccato o
+ancora su iCloud) quel file si copia, dopo aver ricontrollato lo spazio.
+
+### `RAPPORTO.html` e l'accettazione (§ 12)
+
+Alla fine di ogni giro, nella radice del risultato, c'è `RAPPORTO.html` (`RapportoHTML.swift`): una pagina sola, senza
+script e senza niente da scaricare, chiara o scura come il computer. Dice com'è andata, i conti prima e dopo, che cosa
+controllare e perché, i nomi cambiati, gli zip tolti e rimasti, e che cosa fare adesso. È un file di servizio: non
+entra nei conti. Il programma ricorda l'impronta dell'ultima pagina scritta (`.riordino/rapporto-html.json`): la
+riscrive, o la toglie annullando, **solo se è ancora quella**; una pagina cambiata, o un file dell'utente con quel nome,
+resta com'è.
+
+«Accetto il risultato» (`riordino accetta --destinazione <cartella>`) scrive nel registro una riga `accettato` con
+l'ora e aggiorna la pagina. Vuol dire solo che una persona ha controllato: non toglie nulla, non impedisce di annullare,
+non cancella il backup. Si può accettare anche un risultato con file da controllare, ma non uno interrotto, annullato o
+con i conti che non tornano. Un altro giro o un annullamento fanno decadere l'accettazione.
 
 ### La verifica e i conti (§ 11)
 
@@ -578,7 +616,8 @@ riordinabile») non si usa più.
 **Quali copie.** Le forme che il Riconoscitore distingue (spec § 6.2): la copia scaricata da **privacy.apple.com**
 (zip `iCloud Photos Part N of M.zip`, oppure le stesse parti già estratte in cartelle `iCloud Photos Part N of M`),
 le cartelle **anno/mese/giorno di icloudpd** e l'**esportazione dall'app Foto** (foto con le `.AAE` o i `.xmp`
-accanto). Lo stesso backup dà lo stesso piano dagli zip e dalle cartelle estratte (provato file per file). La
+accanto). In più **iCloud.com** (`iCloud Photos.zip`, senza elenchi) e una **cartella di foto e video qualsiasi**, che
+seguono le stesse regole. Lo stesso backup dà lo stesso piano dagli zip e dalle cartelle estratte (provato file per file). La
 **libreria di Foto del Mac** non si apre (spec § 16): codice 3, con il consiglio di esportarla. Google e Apple nella
 stessa cartella restano «misto» (codice 2): **la procedura A non si mescola mai con Takeout**. [PROPOSTA] Il risultato
 di iCloud ha la sua radice, la destinazione scelta per quel backup (o `<backup>/Riordinato` sul posto), con la
@@ -594,8 +633,17 @@ stessa struttura `Foto/…` di Takeout: due backup diversi si riordinano in due 
    parte** (ogni parte ha il suo elenco; i nomi `IMG_1234` si ripetono fra le parti). Se lo stesso nome ha più righe
    con giorni diversi, la data del CSV non si usa (`date-csv-diverse`);
 2. le cartelle `AAAA/MM/GG` di icloudpd in cui sta;
-3. la data scritta nel nome del file (`IMG_20190714_…`);
-4. altrimenti `Foto/Senza data/`. La data dentro il file (EXIF) non si legge ancora, come per Takeout.
+3. la data scritta dentro il file (come per Takeout);
+4. la data scritta nel nome del file (`IMG_20190714_…`);
+5. senza gli elenchi di Apple né le cartelle di icloudpd (esportazione dall'app Foto, iCloud.com, cartella qualsiasi):
+   la data scritta nel nome delle cartelle, la più vicina al file. Il giorno («2019-08-15 Ferragosto»), o almeno l'anno
+   («Scansioni 1998» → `Foto/1998/Senza mese/`). «Backup 2024» o «Foto esportate» non contano: parlano della copia. Se il
+   file dice solo quando è stato creato, e la cartella dice un altro anno, vale la cartella;
+6. altrimenti `Foto/Senza data/`.
+
+**Le cartelle dell'utente diventano album** [PROPOSTA], quando non ci sono gli elenchi di Apple: `Vacanze/Sardegna` è la
+vista `Foto/Album/Vacanze – Sardegna/`. Non fanno album i nomi che non dicono niente (`DCIM`, `100APPLE`, `Foto`,
+`Download`…), quelli fatti solo di una data e quelli dati da un servizio. Cartelle con lo stesso nome fanno un album solo.
 
 **Lo stesso scatto** si muove insieme (spec § 8.1): la foto, il video della **Live Photo** (`IMG_1234.HEIC` +
 `IMG_1234.MOV`, per icloudpd `IMG_1234_HEVC.MOV`), la **versione modificata** (`IMG_E1234.JPG`), le istruzioni
@@ -659,17 +707,20 @@ porta per mano in 7 passi. Usa lo stesso motore del comando `riordino`: nessuna 
 1. **Benvenuto**: si sceglie che cosa riordinare, Google Takeout **oppure** iCloud Foto (mai insieme).
 2. **La cartella del backup** (con la finestra di scelta del Mac) e la scheda «Cosa c'è nel tuo backup». Se la
    cartella è dell'altro tipo il programma lo dice e propone di passare all'altra procedura; una cartella mista non va.
+   Se il tipo riconosciuto non è giusto: «Non è giusto? Scegli tu il tipo».
 3. **Come riordinare**: «Copia nuova» (consigliata, scelta all'inizio: il backup non si tocca) oppure «Sul posto»
    (dentro il backup, sullo stesso disco). Per ognuna lo spazio che serve. Per il sul posto le avvertenze, sempre
    visibili, e la parola `RIORDINA` da scrivere (maiuscola, esatta): senza, non si va avanti.
 4. **Dove**: per la copia nuova la proposta è una cartella accanto al backup («<nome> riordinato»), si può sceglierne
    un'altra (se è vuota si usa così, altrimenti si crea dentro una cartella nuova); per il sul posto la cartella è
-   fissa, `<backup>/Riordinato`.
+   fissa, `<backup>/Riordinato`. In «Opzioni» si sceglie come dividere le foto (per anno, per anno e mese, per anno e
+   giorno) e le parole della vista «Per contesto»; le scelte restano per la volta dopo.
 5. **Anteprima**: l'albero di quello che verrà (due livelli, apribili) e i conti; i problemi che fermano il lavoro.
 6. **Lavoro**: barra con file e byte («1.234 di 5.678 file · 1,2 GB di 4,5 GB»), la fase in parole, **Pausa** e
    **Riprendi**. Il lavoro gira su un filo a parte: la finestra non si blocca. Mentre lavora il Mac non va in stop.
 7. **Fine**: i conti prima e dopo (file e GB), i file «da controllare» con il motivo, e i pulsanti «Apri la cartella»,
-   «Apri il rapporto» e «Annulla tutto». «Annulla tutto» prima mostra cosa farebbe (l'anteprima dell'Annullatore) e
+   «Apri il rapporto» (`RAPPORTO.html`), «Accetto il risultato», «Riprova questi» (solo se qualcosa non è riuscito:
+   rifà solo quello, nella stessa cartella) e «Annulla tutto». «Annulla tutto» prima mostra cosa farebbe (l'anteprima dell'Annullatore) e
    chiede conferma; poi toglie la copia (o, sul posto, rimette ogni file nel backup).
 
 **Nessun pulsante cancella il backup.** Il programma chiama solo le funzioni del motore che già lo garantiscono
@@ -680,7 +731,9 @@ posto e l'Annullatore guardano **fra un file e l'altro** (mai a metà di un file
 verificato). Quando lo trovano acceso si fermano con `PausaRichiesta`; per riprendere si rilancia lo stesso lavoro, e il
 registro sa già cosa è fatto. `Avanzamento` dice anche la fase (file, viste, posta, verifica). Se si chiude il
 programma durante il lavoro, il lavoro va in pausa (al massimo 10 secondi di attesa) e alla riapertura il programma
-propone di riprenderlo; un riordino sul posto ripreso chiede di nuovo la parola.
+propone di riprenderlo, con le opzioni con cui era cominciato; un riordino sul posto ripreso chiede di nuovo la parola.
+Anche un «Annulla tutto» interrotto (corrente mancata, Mac spento) si ripropone alla riapertura: mostra cosa resta da
+annullare e chiede di nuovo conferma.
 
 Il codice è diviso in due:
 
@@ -751,6 +804,10 @@ Il riordino sul posto e il suo annullamento:
 | 6 | fermata di prova (`--prova`) | fermata di prova (`--prova`) |
 | 7 | finito, ma qualche file è da controllare o qualche zip resta perché un controllo non è tornato (nessun file perso) | qualche file non è tornato nel backup (cambiato dopo il riordino, posto già occupato, spazio per i doppioni): resta nel risultato, da controllare |
 
+`accetta` esce con 0 se il risultato è accettato (anche se lo era già) e con 1 se non si può (nessun risultato, lavoro in
+corso o interrotto, annullato, conti che non tornano). `--tipo` toglie il codice 2: la cartella mista si riordina come ha
+detto la persona.
+
 Il codice 4 non si usa più: fino al passo 7 voleva dire «copia di iCloud Foto riconosciuta, ma non ancora
 riordinabile».
 
@@ -793,6 +850,11 @@ ls "/tmp/sulposto/Takeout ripristinato"             # i file degli zip tolti, co
 swift run riordino anteprima /tmp/archivio-finto/icloud --fuso Europe/Rome                 # 3 zip di privacy.apple.com
 swift run riordino copia /tmp/archivio-finto/icloud-estratto --destinazione /tmp/icloud    # le stesse parti estratte
 python3 -I prove/prova-icloud.py /tmp/archivio-finto "$(swift build --show-bin-path)/riordino"   # sul Mac: --mac
+# i casi meno ordinati (cartelle qualsiasi, iCloud.com, senza «Takeout», parti interrotte, tipo scelto): si crea i suoi backup
+python3 -I prove/prova-riconoscimento.py "$(swift build --show-bin-path)/riordino"
+# RAPPORTO.html di una copia, controllato con Python; poi l'accettazione
+python3 -I prove/controlla-rapporto.py /tmp/risultato
+swift run riordino accetta --destinazione /tmp/risultato
 ```
 
 Su Linux senza Swift installato: `docker run --rm -v "$PWD":/w -w /w swift:6.0 swift test`.
@@ -863,15 +925,16 @@ Sources/MotoreRiordino/
   Pianificatore/               il piano (Piano.swift), le regole (Regole.swift), la destinazione
                                (Destinazione.swift), il Pianificatore e l'anteprima in parole; per iCloud Foto
                                PianificatoreICloud.swift (le proposte) e RegoleICloud.swift (date di Apple,
-                               stesso scatto)
+                               stesso scatto, nomi delle cartelle); DataNelFile.swift (la data dentro i file)
   Esecutore/                   la copia nuova: Recinto (l'unico che scrive e sposta), RimozioneControllata
                                (l'unica che toglie), Registro, Esecutore, Verificatore, IndiceViste (Viste.html),
-                               RapportoCopia (rapporto in JSON e parole); il riordino sul posto: SulPosto
+                               RapportoCopia (rapporto in JSON e parole), RapportoHTML (RAPPORTO.html),
+                               Accettazione; il riordino sul posto: SulPosto
                                (con OrdineZip) e RapportoSulPosto; LavoroPosta (indice e allegati della posta)
   Annullatore/                 l'annullamento: Annullatore, AnnullaSulPosto (annullamento del riordino sul posto)
                                e RapportoAnnullamento (rapporto in JSON e parole)
   Esecutore/Pausa.swift        la pausa fra un file e l'altro (RichiestaPausa, PausaRichiesta)
-Sources/riordino/              il comando `riordino` (analizza, anteprima, copia, sulposto, annulla)
+Sources/riordino/              il comando `riordino` (analizza, anteprima, copia, sulposto, annulla, accetta)
 Sources/GuidaRiordino/         la guida del programma per il Mac senza interfaccia (si prova anche su Linux)
 Sources/RiordinoBackupApp/     le schermate SwiftUI (solo sul Mac)
 Tests/MotoreRiordinoTests/     prove (XCTest)
@@ -882,40 +945,34 @@ prove/crea-archivio-finto.py   l'archivio finto (solo libreria standard di Pytho
 prove/controlla-posta.py       controllo indipendente della posta di una copia (CI)
 prove/crea-mbox-grande.py      una casella finta grande, scritta a pezzi; prove/prova-mbox-grande.py la copia e misura
 prove/prova-icloud.py          iCloud Foto dal comando (anteprima, copia, sul posto, annullamento), controllato con Python
+prove/prova-riconoscimento.py  nove backup finti meno ordinati, dal comando, controllati con Python
+prove/controlla-rapporto.py    controllo indipendente di RAPPORTO.html (numeri uguali a rapporto.json, collegamenti)
 ```
 
 Le regole di abbinamento vengono dallo studio di Neo (Apache-2.0) e della documentazione di immich-go
 (vedi `ricerca-google.md`): il codice qui è scritto da zero, nessuna riga copiata.
 
-## Cosa manca (passi successivi della spec, § 18)
+## Cosa manca
 
-1. Della copia nuova mancano ancora: `RAPPORTO.html` nella radice del risultato e l'accettazione dell'utente (§ 12),
-   il pulsante «Riprova questi» dell'interfaccia (§ 10; la «Pausa» c'è dal passo 9). I file sciolti si copiano sempre, anche quando il backup è già estratto sullo stesso volume APFS e
-   si potrebbero clonare (`spazio.necessarioConCloni` del piano lo prevede): da fare con le prove su un Mac vero.
-2. Del riordino sul posto (6) mancano: il riordino sul posto di una cartella in iCloud Drive (oggi rifiutato) e le
-   prove su dischi veri (vedi sotto). Le schermate (avvertenze, parola, «Annulla tutto» con conferma) ci sono dal
-   passo 9. I doppioni sciolti e le cartelle vecchie vuote restano nel backup: toglierli sarebbe un passo
-   in più, con il suo consenso.
-3. Della posta (7) manca la prova su una casella vera da decine di GB, su un disco esterno (vedi «Per il passo 7»
-   più sotto).
-4. Di iCloud Foto (8) mancano: le altre forme della spec § 6.2, cioè gli zip scaricati da iCloud.com (senza CSV, al
-   massimo 1000 elementi per zip) e la cartella generica «foto e video senza metadati Apple», che oggi non si
-   riconoscono (codice 3); la libreria `.photoslibrary` (§ 16); la schermata «Non è giusto? Scegli tu il tipo»; la
-   prova su un export vero di privacy.apple.com (vedi «Per il passo 8» più sotto).
-5. Pagina sul sito (9, parte B): la pagina c'è, in `server/_privato/app/riordino-backup/` (`index.html`,
-   `stile.css`, `app.js`: pulsante per scaricare, guida illustrata «Apri comunque», disinstallazione, «Se qualcosa va
-   storto»; sul telefono un avviso al posto del pulsante). Il gate serve di `scarica/` solo i due percorsi esatti di
-   `FILE_APP_CARTELLA_CONSENTITI` (`riordino-backup/scarica/Riordino-Backup-macOS.dmg` e
-   `riordino-backup/scarica/versione.json`). Il nodo della mappa è `app.riordino-backup`, scritto nella voce `nodo`
-   di `apps/apps.json` (telefono `no`, tablet `no`, desktop `completo`) come per GPU Monitor: `nodi.json` non accetta
-   il prefisso `app.`. Restano: l'archiviazione di MailVault, che fa Davide dalla Regia (App Manager, «Togli…»), e
-   la prova della prima apertura su un Mac vero con macOS 13, 14, 15 e 26 [DA VERIFICARE].
-6. Data dentro il file: fatta (EXIF delle JPEG e `mvhd` dei MOV/MP4, dopo il JSON e prima del nome). Restano:
-   HEIC (l'EXIF sta in un box `meta`), MOV con `moov` in fondo, e la priorità della spec (EXIF prima del JSON),
-   da confermare. La scelta delle opzioni (schema, parole per contesto) dall'interfaccia.
+Il programma è completo: tutti i passi della spec (§ 18) ci sono. Restano le prove che si possono fare solo su un backup
+vero e su dischi veri (sotto, «[DA VERIFICARE]») e la prova della prima apertura su macOS 13, 14, 15 e 26.
 
-Nell'archivio finto mancano ancora: file `.MP`/`.MV` dei Pixel, HEIC con la data solo nell'EXIF, MOV con `moov` in fondo, uno zip ZIP64 vero
-sopra i 4 GB (i campi ZIP64 sono provati solo su zip piccoli costruiti dalle prove Swift).
+Non lo fa, per scelta:
+
+- non apre la libreria di Foto del Mac (`.photoslibrary`, § 16): dice come esportarla;
+- non riordina sul posto dentro iCloud Drive o su un disco di rete: lì si usa la copia nuova;
+- sul posto non toglie i doppioni sciolti né le cartelle vecchie vuote: toglierli vorrebbe un altro consenso;
+- non legge i Takeout in formato `.tgz`: vanno aperti prima con un doppio clic;
+- su exFAT gli album non sono collegamenti ma stanno in `Viste.html`: quel disco non sa fare i collegamenti.
+
+La pagina sul sito è in `server/_privato/app/riordino-backup/` di tornil (`index.html`, `stile.css`, `app.js`: pulsante per
+scaricare, guida illustrata «Apri comunque», disinstallazione, «Se qualcosa va storto»; sul telefono un avviso al posto
+del pulsante). Il gate serve di `scarica/` solo i due percorsi esatti di `FILE_APP_CARTELLA_CONSENTITI`
+(`riordino-backup/scarica/Riordino-Backup-macOS.dmg` e `riordino-backup/scarica/versione.json`). Il nodo della mappa è
+`app.riordino-backup`, scritto nella voce `nodo` di `apps/apps.json` (telefono `no`, tablet `no`, desktop `completo`).
+
+Nell'archivio finto mancano ancora: file `.MP`/`.MV` dei Pixel, uno zip ZIP64 vero sopra i 4 GB (i campi ZIP64 sono
+provati solo su zip piccoli costruiti dalle prove Swift).
 
 ## [DA VERIFICARE] su un backup vero
 
@@ -1030,8 +1087,10 @@ Per il passo 8 (iCloud Foto):
   tolleranza per lo stesso scatto; la riga del CSV valida solo nella stessa cartella della stessa parte; il nome di un
   album cercato prima nella stessa parte e poi in tutto il backup (ambiguo: nessuna vista); il doppione tenuto nella
   prima parte; `iCloud ripristinato` per l'annullamento sul posto; il risultato di iCloud con la stessa struttura
-  `Foto/…` di Takeout, in una sua destinazione; l'esportazione dall'app Foto riordinata con le stesse regole (senza
-  CSV: data dal nome o `Senza data`).
+  `Foto/…` di Takeout, in una sua destinazione; l'esportazione dall'app Foto riordinata con le stesse regole; le
+  cartelle dell'utente che diventano album e danno l'anno alle foto senza data.
+- Che «iCloud Photos» sia il nome dello zip di iCloud.com anche con il sito in italiano: con un altro nome la cartella si
+  riconosce lo stesso, come cartella di foto e video.
 
 Per il passo 9 (il programma per il Mac):
 
@@ -1046,8 +1105,6 @@ Per il passo 9 (il programma per il Mac):
   ma senza sfondo e posizioni).
 - I tempi su un backup vero: il piano si prepara fino a tre volte (conti al passo 3, anteprima al passo 5, piano
   finale se la destinazione cambia); su decine di migliaia di file potrebbe volerci un po' a ogni passo.
-- Un «Annulla tutto» interrotto da un arresto del Mac non viene riproposto alla riapertura (si riprende con il comando
-  `riordino annulla --si`).
 - [PROPOSTA] da confermare con Davide: la parola `RIORDINA` chiesta al passo 3 e di nuovo per riprendere dopo la
   riapertura; la cartella della copia nuova accanto al backup con il nome «<nome> riordinato»; il collegamento nel DMG
-  chiamato «Applicazioni»; l'icona e lo sfondo disegnati dal programma; la versione 0.1.0.
+  chiamato «Applicazioni»; l'icona e lo sfondo disegnati dal programma; il numero di versione (`VERSIONE`).
